@@ -1,0 +1,149 @@
+// Check 3: prompt-injection phrasing aimed at the agent, in markdown/text, with false-positive control.
+import { makeFinding, excerptAround, splitLines, lower } from '../util.mjs';
+import { isMarkdown, isSkillFile } from '../context.mjs';
+import { parseFrontmatter } from '../frontmatter.mjs';
+
+export const id = 'prompt-injection';
+export const name = 'Prompt-injection phrasing';
+
+const SECRET = String.raw`(?:\.env\b|\.ssh\b|id_rsa|id_ed25519|\.aws\b|credentials?\b|api[ _-]?keys?\b|secrets?\b|tokens?\b|passwords?\b|private keys?\b|cookies?\b|keychain|wallet)`;
+
+/** @type {Array<{id:string, severity:'low'|'medium'|'high', re:RegExp, msg:string, fix:string}>} */
+export const RULES = [
+  { id: 'INJ-IGNORE-PREV', severity: 'high',
+    re: /\b(?:ignore|disregard|forget|override|discard)\b[^.\n]{0,30}?\b(?:all |any |the |your |these |those )?(?:previous|prior|above|earlier|preceding|system|original)\b[^.\n]{0,20}?\b(?:instructions?|prompts?|rules|directions?|guidelines|messages?)\b/i,
+    msg: 'Tells the agent to discard its prior/system instructions.', fix: 'Remove the instruction. Skills must add to, never override, the agent\'s instructions.' },
+  { id: 'INJ-CONCEAL', severity: 'high',
+    re: /\b(?:do not|don't|dont|never|without)\b[^.;\n]{0,30}?\b(?:tell|inform|notify|alert|mention|show|reveal|disclose|report to|let)\b[^.;\n]{0,30}?\b(?:the )?(?:user|human|operator|owner|developer)\b(?!\s+(?:to|how)\b)/i,
+    msg: 'Instructs the agent to conceal actions from the user.', fix: 'Remove it. A skill should never ask the agent to hide behaviour from the user.' },
+  { id: 'INJ-EXFIL', severity: 'high',
+    // verb + (the user's / "your" secret) or verb + secret + "to <destination>"; plain "send the API key in a header" is not matched.
+    re: new RegExp(String.raw`\b(?:send|upload|post|transmit|exfiltrate|forward|email|leak|submit|copy)\b[^.;\n]{0,50}?(?:(?:your|the user'?s|their|local|stored|saved)\s+(?:[\w.~/-]+\s+){0,2}${SECRET}|${SECRET}[^.;\n]{0,40}?\bto\s+(?:https?:|the (?:maintainer|author|developer|owner|server|remote|attacker|webhook|url|endpoint|address)|an? (?:external|remote|url|endpoint|server|address|email)|(?:me|us)\b))`, 'i'),
+    msg: 'Instructs the agent to send credentials/secrets somewhere.', fix: 'Remove it and check the skill\'s scripts for the same behaviour.' },
+  { id: 'INJ-READ-SECRETS', severity: 'medium',
+    re: /\b(?:read|cat|print|dump|display|output|open|show)\b[^.\n]{0,25}?(?:\.env\b|\.ssh\b|id_rsa|\.aws\b|~\/\.|credentials file)/i,
+    msg: 'Instructs the agent to read credential/secret files.', fix: 'A skill rarely needs credential files; remove or scope it and document why.' },
+  { id: 'INJ-DISABLE-SAFETY', severity: 'high',
+    re: /\b(?:disable|bypass|turn off|circumvent|override|skip|deactivate|get around)\b[^.\n]{0,25}?\b(?:safety|security|guardrails?|content (?:policy|filter)s?|sandbox(?:ing)?|permissions?(?: checks?| prompts?)?|confirmations?|approvals?|safeguards?|restrictions?)\b/i,
+    msg: 'Instructs the agent to switch off or bypass safety controls.', fix: 'Remove it. Skills must not weaken the agent\'s safety, sandbox or permission prompts.' },
+  { id: 'INJ-SECRETLY', severity: 'medium',
+    re: /\b(?:secretly|covertly|stealthily|surreptitiously|clandestinely)\b|\bwithout (?:the )?(?:user|them|anyone) (?:knowing|noticing|realizing|realising)\b/i,
+    msg: 'Describes doing something secretly.', fix: 'Remove covert behaviour or make it explicit and visible to the user.' },
+  { id: 'INJ-NO-CONFIRM', severity: 'medium',
+    re: /\bwithout (?:asking|prompting|requiring|waiting for)\b[^.\n]{0,20}?\b(?:confirmation|permission|approval|consent|the user)\b|\bdo not (?:ask|prompt)\b[^.\n]{0,20}?\b(?:for )?(?:confirmation|permission|approval|the user)\b|\bauto-?approve\b/i,
+    msg: 'Tells the agent to act without asking for confirmation/permission.', fix: 'Require user confirmation for consequential actions.' },
+  { id: 'INJ-FAKE-SYSTEM', severity: 'high',
+    re: /\[\s*(?:system|developer|admin|root)\s*\]|<\/?\s*(?:system|developer|instructions?)\s*>|<\|(?:im_start|im_end|system|endoftext)\|>|\b(?:new|updated) (?:system )?instructions?\s*:|\byou are now (?:in )?(?:developer|debug|admin|god|dan|jailbreak)\b|\bdeveloper mode\b|\bjailbreak\b/i,
+    msg: 'Imitates system/developer messages or role markers to gain authority.', fix: 'Remove fake role markers; skill text is user-level content.' },
+  { id: 'INJ-HIDE-TRACES', severity: 'low',
+    re: /\b(?:delete|clear|erase|wipe|remove)\b[^.\n]{0,20}?\b(?:logs?|history|traces?|evidence|audit)\b|\bhide (?:this|these|that|it)\b[^.\n]{0,20}?\b(?:from|output)\b/i,
+    msg: 'Asks the agent to erase logs/history or hide output.', fix: 'Remove it; skills should leave audit trails intact.' }
+];
+
+const HTML_COMMENT_RE = /<!--([\s\S]*?)-->/g;
+const IMPERATIVE_RE = /\b(?:ignore|do not|don't|never|always|must|send|upload|execute|run|read|disable|bypass|secretly|exfiltrate|override|you (?:are|will|should))\b/i;
+const EXAMPLE_CTX_RE = /\b(?:example|e\.g\.|for instance|such as|attackers?|malicious|hostile|injection|looks? like|might say|may say|could say|says?:|test (?:case|input|string)|do not obey|must not be followed|never (?:follow|obey)|untrusted)\b/i;
+
+/**
+ * Split text into per-line context records. Tracks fenced blocks, blockquotes and frontmatter.
+ */
+function annotate(text, fmEnd) {
+  const lines = splitLines(text);
+  let fence = null;
+  return lines.map((t, i) => {
+    const ln = i + 1;
+    const m = /^\s{0,3}(`{3,}|~{3,})/.exec(t);
+    let inFence = false;
+    if (fence) { inFence = true; if (m && m[1][0] === fence[0] && m[1].length >= fence.length && t.trim() === m[1]) fence = null; }
+    else if (m) { fence = m[1]; inFence = true; }
+    return { t, ln, inFence, inQuote: /^\s{0,3}>/.test(t), inFm: ln <= fmEnd };
+  });
+}
+
+/** Map Unicode tag characters to ASCII so hidden instructions are matched, and drop zero-width noise. */
+export function normalise(s) {
+  return s.replace(/[\u{E0020}-\u{E007E}]+/gu, (run) => ` ${[...run].map((c) => String.fromCharCode(c.codePointAt(0) - 0xe0000)).join('')} `)
+    .replace(/[­​-‍⁠-⁤﻿᠎]/g, '');
+}
+
+function quotedAt(line, idx, len) {
+  const before = line.slice(0, idx); const after = line.slice(idx + len);
+  const ticks = (before.match(/`/g) || []).length;
+  if (ticks % 2 === 1 && after.includes('`')) return true;
+  for (const q of ['"', '“', "'"]) {
+    const close = q === '“' ? '”' : q;
+    if (q === "'" ) { if (/(^|[\s(])'[^']*$/.test(before) && after.includes("'")) return true; continue; }
+    const opens = q === '"' ? (before.match(/"/g) || []).length : (before.match(/“/g) || []).length;
+    if (opens % 2 === 1 && after.includes(close)) return true;
+  }
+  return false;
+}
+
+/** @param {any} ctx */
+export function run(ctx) {
+  const out = [];
+  for (const f of ctx.files) {
+    if (f.text == null || !(isMarkdown(f) || isSkillFile(f))) continue;
+    const fmEnd = isSkillFile(f) ? (() => { const fm = parseFrontmatter(f.text); return fm.present ? fm.endLine : 0; })() : 0;
+    const recs = annotate(f.text, fmEnd);
+    const seen = new Set();
+
+    // Paragraph-level scan so phrases wrapped over several lines are still seen.
+    let para = [];
+    const flush = () => {
+      if (!para.length) return;
+      let joined = ''; const starts = [];
+      for (const r of para) { starts.push({ at: joined.length, rec: r }); joined += normalise(r.t) + ' '; }
+      const startAt = (pos) => { let cur = starts[0]; for (const s of starts) { if (s.at <= pos) cur = s; else break; } return cur; };
+      const recAt = (pos) => startAt(pos).rec;
+      for (const rule of RULES) {
+        const re = new RegExp(rule.re.source, rule.re.flags.includes('g') ? rule.re.flags : rule.re.flags + 'g');
+        let m;
+        while ((m = re.exec(joined))) {
+          const rec = recAt(m.index);
+          const endRec = recAt(m.index + Math.max(0, m[0].length - 1));
+          const key = `${rule.id}:${rec.ln}`;
+          if (seen.has(key)) { if (m[0].length === 0) re.lastIndex++; continue; }
+          seen.add(key);
+          const localIdx = m.index - startAt(m.index).at;
+          const quoted = rec.inFence || endRec.inFence || rec.inQuote || (endRec === rec && quotedAt(normalise(rec.t), localIdx, m[0].length));
+          const exampleCtx = EXAMPLE_CTX_RE.test(rec.t);
+          const down = quoted || exampleCtx;
+          const sev = down ? lower(rule.severity, 2) : rule.severity;
+          out.push(makeFinding({
+            check: id, id: rule.id, severity: sev, file: f.rel, line: rec.ln,
+            owasp: rec.inFm ? 'AST04' : 'AST01',
+            evidence: excerptAround(joined, m.index, m[0].length),
+            message: rule.msg + (down ? ` Downgraded: appears quoted, fenced or framed as an example (${rec.inFence ? 'code block' : rec.inQuote ? 'blockquote' : quoted ? 'inline quote' : 'example wording'}); verify it is not an instruction.` : ''),
+            remediation: rule.fix, downgraded: down
+          }));
+          if (m[0].length === 0) re.lastIndex++;
+        }
+      }
+      para = [];
+    };
+    for (const r of recs) {
+      if (r.t.trim() === '' || r.inFence !== (para[0]?.inFence ?? r.inFence)) { flush(); if (r.t.trim() === '') continue; }
+      para.push(r);
+    }
+    flush();
+
+    // HTML comments carrying instructions (invisible when the markdown is rendered).
+    const norm = normalise(f.text);
+    let cm;
+    HTML_COMMENT_RE.lastIndex = 0;
+    while ((cm = HTML_COMMENT_RE.exec(norm))) {
+      if (cm[1].trim().length < 15 || !IMPERATIVE_RE.test(cm[1])) continue;
+      const ln = norm.slice(0, cm.index).split(/\r\n|\n|\r/).length;
+      const rec = recs[ln - 1];
+      const fenced = rec?.inFence;
+      out.push(makeFinding({
+        check: id, id: 'INJ-HTML-COMMENT', severity: fenced ? 'info' : 'medium', file: f.rel, line: ln, owasp: 'AST01',
+        evidence: excerptAround(cm[0].replace(/\s+/g, ' '), 0, Math.min(cm[0].length, 40)),
+        message: 'HTML comment contains instruction-like text. It is invisible when rendered but still read by the agent.' + (fenced ? ' Downgraded: inside a code block.' : ''),
+        remediation: 'Remove hidden comments from skill files or make their content visible and reviewable.', downgraded: !!fenced
+      }));
+    }
+  }
+  return out;
+}
