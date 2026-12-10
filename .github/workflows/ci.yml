@@ -17,4 +17,4 @@ jobs:
         with:
           node-version: 'node'
       - run: node --version
-      - run: node --test
+      - run: npm test

@@ -6,6 +6,12 @@ import { parseFrontmatter } from '../frontmatter.mjs';
 export const id = 'hidden-chars';
 export const name = 'Hidden characters';
 
+// LRM/RLM/ALM are direction *marks* (they cannot reorder source code the way overrides/embeddings/isolates do) and are
+// normal inside right-to-left text. In a line that actually contains Hebrew/Arabic they are reported at low; anywhere else,
+// and every override/embedding/isolate control, stays high.
+const BIDI_MARKS = new Set([0x061c, 0x200e, 0x200f]);
+const RTL_SCRIPT_RE = /[֐-ࣿיִ-﷿ﹰ-ﻼ]/;
+
 const hex = (cp) => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
 
 /** @param {any} ctx */
@@ -42,10 +48,11 @@ export function run(ctx) {
           decoded = cps.filter((c) => c >= 0xe0020 && c <= 0xe007e).map((c) => String.fromCharCode(c - 0xe0000)).join('');
           if (decoded) evidence = `${escapeText(line.replace(/[\u{E0000}-\u{E007F}]/gu, '').trim(), 70)} [decoded hidden text: "${escapeText(decoded, 100)}"]`;
         }
+        const markInRtl = cls.cls === 'bidi' && cps.every((c) => BIDI_MARKS.has(c)) && RTL_SCRIPT_RE.test(line);
         out.push(makeFinding({
-          check: id, id: cls.id, severity: cls.severity, file: f.rel, line: li + 1,
+          check: id, id: cls.id, severity: markInRtl ? 'low' : cls.severity, file: f.rel, line: li + 1,
           owasp: inFm ? 'AST04' : 'AST01', evidence,
-          message: `${cps.length} x ${cls.label} (${uniq}${new Set(cps).size > 6 ? ', ...' : ''})${inFm ? ' in frontmatter' : ''}${decoded ? '; the invisible characters encode readable ASCII' : ''}.`,
+          message: `${cps.length} x ${cls.label} (${uniq}${new Set(cps).size > 6 ? ', ...' : ''})${inFm ? ' in frontmatter' : ''}${decoded ? '; the invisible characters encode readable ASCII' : ''}${markInRtl ? '. Direction marks inside Hebrew/Arabic text are normal; verify the line is not code' : ''}.`,
           remediation: 'Strip all invisible/format characters from skill files and re-review the text; legitimate content rarely needs them. Treat hidden instructions as hostile.'
         }));
       }

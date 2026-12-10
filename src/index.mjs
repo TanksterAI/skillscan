@@ -62,7 +62,8 @@ export function scan(root, options = {}) {
   return {
     tool: { name: 'skillscan', version: VERSION },
     disclaimer: DISCLAIMER,
-    target: { name: targetName(ctx.root), path: escapeText(ctx.root, 300) },
+    // The path exactly as the caller gave it (not resolved), so reports built from a relative path carry no local absolute path.
+    target: { name: targetName(ctx.root), path: escapeText(String(root), 300) },
     limits: { ...ctx.limits, allowHosts: ctx.allowHosts },
     summary: { ...summarise(findings), filesScanned: ctx.files.length, filesWithText: ctx.files.filter((f) => f.text != null).length, filesSkipped: ctx.skipped.length + ctx.skippedOverflow },
     checks,

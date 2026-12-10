@@ -8,9 +8,11 @@
   "bin": { "skillscan": "bin/skillscan.mjs" },
   "engines": { "node": ">=22.6" },
   "scripts": {
-    "test": "node --test test/",
+    "test": "node --test \"test/*.test.mjs\"",
     "fixtures": "node test/fixtures/build-malicious.mjs",
-    "mutation": "node scripts/mutation-check.mjs"
+    "mutation": "node scripts/mutation-check.mjs",
+    "example-report": "node scripts/example-report.mjs",
+    "corpus": "node scripts/corpus.mjs"
   },
   "dependencies": {}
 }

@@ -68,7 +68,8 @@ export function run(ctx) {
       for (const p of popular) {
         if (p === lower) continue;
         const dist = Math.min(editDistance(lower, p), editDistance(sk, skeleton(p)));
-        const limit = p.length <= 5 ? 1 : 2;
+        // Two edits is only a plausible typo of a long name: at <=9 chars it also joins unrelated names (peer-review ~ pr-review).
+        const limit = p.length <= 9 ? 1 : 2;
         if (dist <= limit && Math.abs(p.length - lower.length) <= 2) { if (!best || dist < best.dist) best = { p, dist }; }
       }
       if (best) add({ id: 'LOOK-TYPOSQUAT', severity: 'medium', message: `Name is within edit distance ${best.dist} of the popular skill "${escapeText(best.p, 60)}" (possible typosquat). Needs a provenance check.` });
