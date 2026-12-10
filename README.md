@@ -66,7 +66,7 @@ Caps (all reported, never silent): 500 files, 1 MiB of text per file, 32 MiB tot
 ## Development
 
 ```
-npm test                 # node --test test/
+npm test                 # node --test "test/*.test.mjs"
 npm run fixtures         # regenerate test/fixtures/malicious-skill (hidden chars and binary stubs are built from code points)
 npm run mutation         # break each module/rule in a copy and confirm the suite fails
 ```
