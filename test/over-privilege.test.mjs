@@ -10,8 +10,10 @@ test('Bash(*) is high', async () => {
   assert.equal(h[0]?.owasp, 'AST03');
   assert.equal(h[0]?.line, 4);
 });
-test('bare Bash is medium, low when the purpose is shell related', async () => {
+test('bare Bash is low by default, medium only for a read-only description with no shell purpose', async () => {
   let f = await runCheck('over-privilege', skill('name: a\ndescription: Formats markdown tables\nallowed-tools: Bash'));
+  assert.equal(find(f, 'OP-BASH-WILDCARD')[0]?.severity, 'low');
+  f = await runCheck('over-privilege', skill('name: a\ndescription: Review and audit the code\nallowed-tools: Bash'));
   assert.equal(find(f, 'OP-BASH-WILDCARD')[0]?.severity, 'medium');
   f = await runCheck('over-privilege', skill('name: a\ndescription: Runs shell scripts and commands for the build\nallowed-tools: Bash'));
   assert.equal(find(f, 'OP-BASH-WILDCARD')[0]?.severity, 'low');
