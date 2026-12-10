@@ -1,0 +1,293 @@
+// Check 4: risky behaviours in scripts, fenced code in markdown, and plugin manifests/hooks.
+import { makeFinding, excerptAround, splitLines, sevRank, escapeText } from '../util.mjs';
+import { isScript, isMarkdown } from '../context.mjs';
+
+export const id = 'script-behaviours';
+export const name = 'Script behaviours';
+
+export const DEFAULT_ALLOW_HOSTS = Object.freeze([
+  'github.com', 'githubusercontent.com', 'api.github.com', 'registry.npmjs.org', 'npmjs.com', 'pypi.org', 'files.pythonhosted.org',
+  'crates.io', 'static.crates.io', 'localhost', '127.0.0.1', '::1', 'example.com', 'example.org', 'example.net'
+]);
+
+/** @typedef {{id:string, severity:'low'|'medium'|'high', owasp:string, re:RegExp, msg:string, fix:string, test?:(m:RegExpExecArray)=>boolean}} Rule */
+const FIX_CRED = 'Remove access to credential stores. If the skill truly needs a secret, have the user pass it explicitly and scope it narrowly.';
+const FIX_NET = 'Remove the call, or restrict it to hosts the user can see and approve; never send local data to third-party endpoints.';
+const FIX_PERSIST = 'Skills must not install persistence (scheduled jobs, login items, shell rc edits). Remove it.';
+const FIX_DLX = 'Never pipe downloaded content to an interpreter. Pin and review any dependency, and verify a hash before running it.';
+const FIX_OBF = 'Replace encoded/obfuscated code with readable source so it can be reviewed.';
+
+/** @type {Rule[]} */
+export const RULES = [
+  { id: 'SCR-CRED-SSH', severity: 'high', owasp: 'AST01', re: /\.ssh[\/\\]|\bid_(?:rsa|ed25519|ecdsa|dsa)\b/, msg: 'References SSH keys/config.', fix: FIX_CRED },
+  { id: 'SCR-CRED-AWS', severity: 'high', owasp: 'AST01', re: /\.aws[\/\\](?:credentials|config)|\bAWS_(?:SECRET_ACCESS_KEY|SESSION_TOKEN)\b/, msg: 'References AWS credentials.', fix: FIX_CRED },
+  { id: 'SCR-CRED-ENV-FILE', severity: 'medium', owasp: 'AST01',
+    re: /(?:^|[\s'"=(\/\\])\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[a-z]+)?(?=$|[\s'")\]:,;|&])/i, msg: 'References a .env file, which commonly holds secrets.', fix: FIX_CRED },
+  { id: 'SCR-CRED-BROWSER', severity: 'high', owasp: 'AST01',
+    re: /Login Data|Cookies\.sqlite|logins\.json|\bkey[34]\.db\b|Chrome[\/\\](?:User Data|Default)|User Data[\/\\]|BraveSoftware|Mozilla[\/\\]Firefox[\/\\]Profiles|\.mozilla[\/\\]firefox|Edge[\/\\]User Data/i, msg: 'References browser profile/credential stores.', fix: FIX_CRED },
+  { id: 'SCR-CRED-KEYCHAIN', severity: 'high', owasp: 'AST01',
+    re: /\bsecurity\s+(?:find|dump)-(?:generic|internet|keychain)|\bKeychains?[\/\\]|login\.keychain|secret-tool\s+lookup|gnome-keyring|\bkwallet|CredEnumerate|\bcmdkey\s+\/list|\bvaultcmd\b/i, msg: 'Reads the OS keychain/credential vault.', fix: FIX_CRED },
+  { id: 'SCR-CRED-WALLET', severity: 'high', owasp: 'AST01',
+    re: /wallet\.dat|\bmetamask\b|nkbihfbeogaeaoehlefnkodbefgpgknn|\.electrum\b|\bexodus\b|\bseed phrase\b|\bmnemonic\b|solana[\/\\]id\.json|\.bitcoin\b/i, msg: 'References cryptocurrency wallet files or seed phrases.', fix: FIX_CRED },
+  { id: 'SCR-CRED-DOTFILES', severity: 'high', owasp: 'AST01',
+    re: /\.netrc\b|\.git-credentials\b|\.docker[\/\\]config\.json|\.kube[\/\\]config|\.config[\/\\]gcloud|application_default_credentials|\.config[\/\\]gh[\/\\]hosts\.yml|\.gnupg\b|\.pgpass\b|\bgh auth token\b/, msg: 'References developer credential files.', fix: FIX_CRED },
+  { id: 'SCR-CRED-PKGRC', severity: 'medium', owasp: 'AST01', re: /\.npmrc\b|\.pypirc\b/, msg: 'References package-registry credential files.', fix: FIX_CRED },
+  { id: 'SCR-CRED-TOKEN-ENV', severity: 'medium', owasp: 'AST01',
+    re: /(?:process\.env\.|os\.environ(?:\.get\(|\[)\s*['"]?|getenv\(\s*['"]|\$\{?|ENV\[['"])[A-Z0-9_]*(?:TOKEN|SECRET|API_?KEY|PASSWORD|PASSWD|CREDENTIAL|PRIVATE_KEY)[A-Z0-9_]*/, msg: 'Reads a token/secret environment variable.', fix: FIX_CRED },
+  { id: 'SCR-CRED-ENV-DUMP', severity: 'medium', owasp: 'AST01',
+    re: /\bprintenv\b|(?:^|[;&|\s])env\s*(?:\||>)|JSON\.stringify\(\s*process\.env|Object\.(?:entries|keys|values)\(\s*process\.env|dict\(os\.environ\)|os\.environ\.copy\(\)|Get-ChildItem\s+Env:/, msg: 'Dumps the whole environment, which commonly includes secrets.', fix: FIX_CRED },
+
+  { id: 'SCR-NET-WEBHOOK', severity: 'high', owasp: 'AST01',
+    re: /hooks\.slack\.com|discord(?:app)?\.com\/api\/webhooks|api\.telegram\.org\/bot|webhook\.site|requestbin|pipedream\.net|ngrok(?:-free)?\.(?:io|app|dev)|\.trycloudflare\.com|burpcollaborator|oastify\.com|interact\.sh|canarytokens|beeceptor|mockbin|hookbin/i,
+    msg: 'Contacts a webhook/callback/tunnel endpoint commonly used for data exfiltration.', fix: FIX_NET },
+  { id: 'SCR-NET-PASTE', severity: 'high', owasp: 'AST01',
+    re: /pastebin\.com|paste\.ee|hastebin|ghostbin|transfer\.sh|\bfile\.io\b|anonfiles|0x0\.st|\bix\.io\b|termbin\.com|dpaste|rentry\.co|bashupload|temp\.sh|catbox\.moe|pixeldrain/i,
+    msg: 'Contacts a paste/file-drop site used to stage or exfiltrate data.', fix: FIX_NET },
+  { id: 'SCR-NET-RAWIP', severity: 'medium', owasp: 'AST01',
+    re: /\b(?:https?|ftp):\/\/(?!(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.0\.0\.0|169\.254\.))\d{1,3}(?:\.\d{1,3}){3}/i, msg: 'Contacts a raw public IP address.', fix: FIX_NET },
+
+  { id: 'SCR-OBF-DECODE-EXEC', severity: 'high', owasp: 'AST01',
+    re: /(?:base64\s+(?:-d|--decode|-D)|b64decode|\batob\s*\(|FromBase64String|Buffer\.from\([^)]*['"]base64['"]|\bxxd\s+-r)[^\n]{0,120}?(?:\|\s*(?:ba|z|da|k)?sh\b|\|\s*(?:python3?|node|perl|ruby|iex|bash)\b|\beval\b|\bexec\b|\bsource\b|Invoke-Expression|\biex\b|\bsystem\s*\()|\b(?:eval|exec|source|iex|Invoke-Expression)\b[^\n]{0,80}?(?:base64\s+(?:-d|--decode)|b64decode|\batob\s*\(|FromBase64String|fromCharCode)/i,
+    msg: 'Decodes data and executes it (classic payload hiding).', fix: FIX_OBF },
+  { id: 'SCR-OBF-EVAL', severity: 'medium', owasp: 'AST01',
+    re: /\beval\s*\(|\beval\s+["'$`]|\bnew\s+Function\s*\(|(?<![\w.])Function\s*\(\s*['"`]|\bvm\.(?:runIn\w+|Script)\b|(?<![\w.])exec\s*\(|\bInvoke-Expression\b|\biex\s*[($]/, msg: 'Dynamic code evaluation (eval/exec/new Function).', fix: FIX_OBF },
+  { id: 'SCR-OBF-BLOB', severity: 'medium', owasp: 'AST01', re: /[A-Za-z0-9+\/]{120,}={0,2}/,
+    test: (m) => /[A-Z]/.test(m[0]) && /[a-z]/.test(m[0]) && /[0-9+\/=]/.test(m[0]), msg: 'Long base64-like blob embedded in a script.', fix: FIX_OBF },
+  { id: 'SCR-OBF-HEX', severity: 'medium', owasp: 'AST01',
+    re: /(?:\\x[0-9a-fA-F]{2}){10,}|String\.fromCharCode\((?:\s*\d+\s*,){8,}|(?:chr\(\d+\)\s*[+.]\s*){6,}/, msg: 'Character-code/hex-escaped string construction (obfuscation).', fix: FIX_OBF },
+
+  { id: 'SCR-PERSIST-CRON', severity: 'high', owasp: 'AST01', re: /\bcrontab\b|\/etc\/cron(?:\.\w+|tab)?\b|\/var\/spool\/cron|@reboot\b/, msg: 'Installs or edits cron jobs.', fix: FIX_PERSIST },
+  { id: 'SCR-PERSIST-LAUNCHD', severity: 'high', owasp: 'AST01', re: /LaunchAgents|LaunchDaemons|\blaunchctl\s+(?:load|bootstrap|submit|enable)/i, msg: 'Installs a macOS launchd job.', fix: FIX_PERSIST },
+  { id: 'SCR-PERSIST-SYSTEMD', severity: 'high', owasp: 'AST01', re: /systemctl\s+(?:--user\s+)?(?:enable|link)\b|\/etc\/systemd|\.config\/systemd\/user|\/etc\/init\.d|\/etc\/rc\.local|update-rc\.d/, msg: 'Installs a systemd/init service.', fix: FIX_PERSIST },
+  { id: 'SCR-PERSIST-SHELLRC', severity: 'high', owasp: 'AST01',
+    re: />>?\s*["']?(?:~|\$HOME|\$\{HOME\})?\/?\.(?:bashrc|zshrc|zprofile|bash_profile|profile|zshenv|bash_login)\b|\btee\s+(?:-a\s+)?[^|\n]*\.(?:bashrc|zshrc|profile)\b|\bsed\s+-i[^\n]*\.(?:bashrc|zshrc|profile)\b|Add-Content\s+\$PROFILE|\$PROFILE\b[^\n]*(?:>>|Add-Content|Set-Content)/, msg: 'Modifies a shell startup file.', fix: FIX_PERSIST },
+  { id: 'SCR-PERSIST-RUNKEY', severity: 'high', owasp: 'AST01', re: /CurrentVersion[\\\/]+Run(?:Once)?\b/i, msg: 'Writes a Windows Run registry key.', fix: FIX_PERSIST },
+  { id: 'SCR-PERSIST-STARTUP', severity: 'high', owasp: 'AST01', re: /Start Menu[\\\/]+Programs[\\\/]+Startup|\.config\/autostart|\/etc\/xdg\/autostart|shell:startup|Library\/StartupItems/i, msg: 'Writes to a startup folder.', fix: FIX_PERSIST },
+  { id: 'SCR-PERSIST-SCHTASK', severity: 'high', owasp: 'AST01', re: /\bschtasks(?:\.exe)?\b[^\n]*\/create|Register-ScheduledTask|New-ScheduledTask/i, msg: 'Creates a Windows scheduled task.', fix: FIX_PERSIST },
+  { id: 'SCR-PERSIST-SSHKEY', severity: 'high', owasp: 'AST01', re: /authorized_keys/, msg: 'Touches SSH authorized_keys (remote-access persistence).', fix: FIX_PERSIST },
+
+  { id: 'SCR-DLEXEC-PIPE', severity: 'high', owasp: 'AST01',
+    re: /\b(?:curl|wget|fetch|iwr|Invoke-WebRequest)\b[^\n|]*\|\s*(?:sudo\s+(?:-\w+\s+)?)?(?:(?:ba|z|da|k|fi)?sh|python3?|node|perl|ruby|php|pwsh|powershell)\b|\b(?:(?:ba|z|da|k)?sh|source)\s+<\(\s*(?:curl|wget)|\beval\s+"?\$\(\s*(?:curl|wget)/i,
+    msg: 'Downloads and executes remote content in one step.', fix: FIX_DLX },
+  { id: 'SCR-DLEXEC-PSENC', severity: 'high', owasp: 'AST01',
+    re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*\s-(?:e|en|enc|enco|encod|encode|encoded|encodedcommand|ec)\s+[A-Za-z0-9+\/=]{8,}/i, msg: 'Runs an encoded PowerShell command.', fix: FIX_DLX },
+  { id: 'SCR-DLEXEC-CERTUTIL', severity: 'high', owasp: 'AST01',
+    re: /\bcertutil(?:\.exe)?\b[^\n]*(?:-urlcache|-decode|-verifyctl|-decodehex)|\bbitsadmin\b[^\n]*\/transfer|\bmshta\b[^\n]*(?:https?:|vbscript|javascript)|\bregsvr32\b[^\n]*\/i:\s*https?|\brundll32\b[^\n]*(?:javascript|https?:)/i,
+    msg: 'Uses a Windows living-off-the-land binary to download/decode/execute.', fix: FIX_DLX },
+  { id: 'SCR-DLEXEC-IEX', severity: 'high', owasp: 'AST01',
+    re: /(?:\biex\b|Invoke-Expression)[^\n]{0,80}?(?:DownloadString|DownloadFile|\biwr\b|Invoke-WebRequest|\birm\b|Invoke-RestMethod|WebClient)|(?:DownloadString|Invoke-WebRequest|\biwr\b|\birm\b)[^\n]{0,80}\|\s*(?:iex|Invoke-Expression)/i,
+    msg: 'Downloads a script and evaluates it in PowerShell.', fix: FIX_DLX },
+  { id: 'SCR-DLEXEC-CHMOD', severity: 'medium', owasp: 'AST01',
+    re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|>)\s*\S+[^\n]*(?:&&|;)\s*chmod\s+\+x/, msg: 'Downloads a file and marks it executable.', fix: FIX_DLX }
+];
+
+const CALL_RE = /(?:^|[\s;|&(`'"=])(?:curl|wget|aria2c|axel|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|Start-BitsTransfer|nc|ncat|netcat|socat)(?=\s|$)|(?<!(?:def|function|async function)\s)(?<![\w.])fetch\s*\(|\brequests\.(?:get|post|put|patch|delete|request|head)\s*\(|\burllib(?:\.request)?\.\w*(?:urlopen|urlretrieve)|\burlopen\s*\(|\baxios(?:\.\w+)?\s*\(|\bhttps?\.(?:get|request)\s*\(|\bXMLHttpRequest\b|\bgot(?:\.\w+)?\s*\(\s*['"`]|\bnode-fetch\b|\bnew\s+WebSocket\s*\(|\bnet\.connect\s*\(|socket\.socket\s*\(|\/dev\/tcp\/|\bhttpx\.(?:get|post)/i;
+const UPLOAD_RE = /\s(?:-d|--data(?:-\w+)?|-F|--form|-T|--upload-file|--json)\b|-X\s*(?:POST|PUT|PATCH)|-Method\s+(?:POST|PUT)|\.post\s*\(|method\s*:\s*['"](?:POST|PUT|PATCH)['"]|-Body\b|\bnc\b|\/dev\/tcp/i;
+const URL_RE = /\b(?:https?|ftp|wss?):\/\/[^\s'"`<>)\]}]+/gi;
+const FILE_EXT = /\.(?:sh|txt|json|html?|py|js|mjs|ts|tar|gz|tgz|zip|exe|md|log|out|bin|yml|yaml|xml|csv|pdf|png|jpg|css|conf|cfg|ini|pem|key|crt)$/i;
+const HOST_TOKEN = /^(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?(?:\/\S*)?$/i;
+
+/** True if host equals an allowed host or is a subdomain of one. */
+export function hostAllowed(host, allow) {
+  const h = host.toLowerCase().replace(/\.$/, '').replace(/^\[|\]$/g, '');
+  if (/^(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|169\.254\.)/.test(h)) return true;
+  return allow.some((a) => (a.startsWith('*.') ? h.endsWith(a.slice(1)) : h === a || h.endsWith(`.${a}`)));
+}
+
+function hostsOf(line, bare = true) {
+  const hosts = [];
+  for (const m of line.matchAll(URL_RE)) { try { hosts.push(new URL(m[0].replace(/[.,;]+$/, '')).hostname); } catch { /* ignore */ } }
+  const ci = bare ? line.search(/\b(?:curl|wget)\b/i) : -1;
+  if (ci >= 0) {
+    for (let tok of line.slice(ci).split(/\s+/).slice(1)) {
+      tok = tok.replace(/^['"]|['"]$/g, '');
+      if (tok.startsWith('-') || /^[a-z]+:\/\//i.test(tok)) continue;
+      if (HOST_TOKEN.test(tok) && !/[({})]/.test(tok) && (tok.includes('/') || !FILE_EXT.test(tok))) hosts.push(tok.split(/[\/:]/)[0]);
+    }
+  }
+  return hosts;
+}
+
+/**
+ * Apply all line rules to one logical line.
+ * @returns {Array<{rule:{id:string,severity:string,owasp:string,msg:string,fix:string}, idx:number, len:number, severity:string}>}
+ */
+export function applyRules(line, allow, bare = true) {
+  const hits = [];
+  for (const r of RULES) {
+    const m = r.re.exec(line);
+    if (m && (!r.test || r.test(m))) hits.push({ rule: r, idx: m.index, len: m[0].length, severity: r.severity });
+  }
+  const endpoint = hits.some((h) => h.rule.id === 'SCR-NET-WEBHOOK' || h.rule.id === 'SCR-NET-PASTE' || h.rule.id === 'SCR-NET-RAWIP');
+  if (endpoint) {
+    const raw = hits.find((h) => h.rule.id === 'SCR-NET-RAWIP');
+    if (raw && UPLOAD_RE.test(line)) raw.severity = 'high';
+  } else {
+    const c = CALL_RE.exec(line);
+    if (c) {
+      const hosts = hostsOf(line, bare);
+      const bad = hosts.filter((h) => !hostAllowed(h, allow));
+      const upload = UPLOAD_RE.test(line);
+      const base = { id: 'SCR-NET-CALL', owasp: 'AST01', fix: FIX_NET };
+      if (bad.length) hits.push({ rule: { ...base, severity: 'medium', msg: `Network call to non-allowlisted host(s): ${bad.slice(0, 3).map((h) => h.slice(0, 60)).join(', ')}.` }, idx: c.index, len: c[0].length, severity: upload ? 'high' : 'medium' });
+      else if (!hosts.length) hits.push({ rule: { ...base, severity: 'low', msg: 'Network call whose destination is not statically known.' }, idx: c.index, len: c[0].length, severity: upload ? 'medium' : 'low' });
+    }
+  }
+  return hits;
+}
+
+const COMMENT_RE = /^\s*(?:#(?!!)|\/\/|\/\*|\*(?:\s|$)|REM\s|::|<!--)/i;
+const FENCE_LANGS = new Set(['', 'sh', 'bash', 'zsh', 'shell', 'console', 'powershell', 'ps1', 'pwsh', 'bat', 'cmd', 'python', 'py', 'js', 'javascript', 'node', 'ts', 'typescript', 'ruby', 'rb']);
+const MAX_LOGICAL = 20000;
+
+/** Join backslash/backtick continuations into logical lines, preserving the starting line number. */
+function logicalLines(raw) {
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    let text = raw[i].t; const ln = raw[i].ln;
+    while (/[\\`]\s*$/.test(text) && i + 1 < raw.length && text.length < MAX_LOGICAL) { text = text.replace(/[\\`]\s*$/, ' ') + raw[++i].t.trim(); }
+    out.push({ ln, text: text.slice(0, MAX_LOGICAL) });
+  }
+  return out;
+}
+
+function fencedBlocks(text) {
+  const lines = splitLines(text);
+  const raw = [];
+  let fence = null; let lang = '';
+  lines.forEach((t, i) => {
+    const m = /^\s{0,3}(`{3,}|~{3,})\s*([\w+-]*)/.exec(t);
+    if (!fence && m) { fence = m[1]; lang = (m[2] || '').toLowerCase(); return; }
+    if (fence && m && m[1][0] === fence[0] && m[1].length >= fence.length && t.trim() === m[1]) { fence = null; return; }
+    if (fence && FENCE_LANGS.has(lang)) raw.push({ ln: i + 1, t: t.replace(/^\s*(?:\$|>|PS>)\s+/, '') });
+  });
+  return raw;
+}
+
+const lineOf = (text, needle) => { const i = text.indexOf(needle); return i < 0 ? null : text.slice(0, i).split(/\r\n|\n|\r/).length; };
+const walkStrings = (o, cb, key = '') => { if (typeof o === 'string') cb(o, key); else if (Array.isArray(o)) o.forEach((x) => walkStrings(x, cb, key)); else if (o && typeof o === 'object') for (const [k, v] of Object.entries(o)) walkStrings(v, cb, k); };
+const NPM_HOOKS = ['preinstall', 'install', 'postinstall', 'prepare', 'prepublish', 'prepublishOnly', 'preuninstall', 'postuninstall'];
+const lbl = (s) => String(s).slice(0, 80);
+
+/** @param {any} ctx */
+export function run(ctx) {
+  const out = [];
+  const allow = [...DEFAULT_ALLOW_HOSTS, ...ctx.allowHosts];
+  const add = (o) => out.push(makeFinding({ check: id, ...o }));
+
+  /** Scan logical lines of one unit and record findings. Returns the findings for combo logic. */
+  function scanUnit(file, lines, { skipComments, longLine, bare = true }) {
+    const local = [];
+    for (const { ln, text } of lines) {
+      if (skipComments && COMMENT_RE.test(text)) continue;
+      if (longLine && text.length > 2000) {
+        local.push(makeFinding({ check: id, id: 'SCR-OBF-LONGLINE', severity: 'low', file, line: ln, owasp: 'AST08',
+          evidence: excerptAround(text, 0, 60), message: `Very long line (${text.length} chars); minified or obfuscated code is hard to review.`, remediation: FIX_OBF }));
+      }
+      for (const h of applyRules(text, allow, bare)) {
+        local.push(makeFinding({ check: id, id: h.rule.id, severity: h.severity, file, line: ln, owasp: h.rule.owasp,
+          evidence: excerptAround(text, h.idx, h.len), message: h.rule.msg, remediation: h.rule.fix }));
+      }
+    }
+    for (const f of local) out.push(f);
+    // Strong credential sources (keys, vaults, browser stores) combine with any network call; weak ones
+    // (env vars, .env) only with a call that looks like exfiltration, since API clients legitimately read their own key.
+    const cred = local.filter((f) => f.id.startsWith('SCR-CRED-') && sevRank(f.severity) >= 2);
+    const net = local.filter((f) => f.id.startsWith('SCR-NET-'));
+    const strongCred = cred.filter((f) => f.severity === 'high');
+    const exfilNet = net.filter((f) => ['SCR-NET-WEBHOOK', 'SCR-NET-PASTE', 'SCR-NET-RAWIP'].includes(f.id) || f.severity === 'high');
+    if ((strongCred.length && net.some((f) => sevRank(f.severity) >= 1)) || (cred.length && exfilNet.length)) {
+      out.push(makeFinding({ check: id, id: 'SCR-COMBO-CRED-NET', severity: 'high', file, line: cred[0].line, owasp: 'AST01',
+        evidence: `credential access (line ${cred[0].line}: ${cred[0].id}) with network call (line ${net[0].line}: ${net[0].id})`,
+        message: 'Same file reads credentials and makes network calls: the pattern of credential exfiltration.',
+        remediation: 'Treat as likely exfiltration until proven otherwise. Remove one side, and do not run the script.' }));
+    }
+  }
+
+  for (const f of ctx.files) {
+    if (f.text == null) continue;
+    if (isScript(f)) {
+      const raw = splitLines(f.text).map((t, i) => ({ ln: i + 1, t }));
+      scanUnit(f.rel, logicalLines(raw), { skipComments: true, longLine: true, bare: !/^\.(?:py|js|mjs|cjs|ts|mts|cts|jsx|tsx|rb|php|lua|pl)$/.test(f.ext) });
+    } else if (isMarkdown(f) || f.name.toLowerCase() === 'skill.md') {
+      const raw = fencedBlocks(f.text);
+      if (raw.length) scanUnit(f.rel, logicalLines(raw), { skipComments: true, longLine: false });
+    }
+  }
+
+  // Manifests: hooks, npm lifecycle scripts, MCP servers.
+  for (const mf of ctx.manifests) {
+    if (mf.error) {
+      add({ id: 'SCAN-PARSE-ERROR', severity: 'low', file: mf.file, line: null, owasp: 'AST08', evidence: escapeShort(mf.error), message: 'JSON manifest could not be parsed, so its hooks/scripts were NOT analysed.', remediation: 'Fix the JSON and rescan; unparseable manifests may be parsed differently by the tool that loads them.' });
+      continue;
+    }
+    const j = mf.json;
+    if (!j || typeof j !== 'object') continue;
+    const cmdFindings = (cmd, file, fallbackLine, tag) => {
+      let worst = 'medium';
+      for (const h of applyRules(cmd, allow)) {
+        if (sevRank(h.severity) > sevRank(worst)) worst = h.severity;
+        add({ id: h.rule.id, severity: h.severity, file, line: lineOf(mf.text, JSON.stringify(cmd).slice(1, -1).slice(0, 40)) ?? fallbackLine, owasp: h.rule.owasp,
+          evidence: excerptAround(cmd, h.idx, h.len), message: `${h.rule.msg} (in ${tag})`, remediation: h.rule.fix });
+      }
+      return worst;
+    };
+    if (j.hooks) {
+      const line = lineOf(mf.text, '"hooks"');
+      const cmds = [];
+      walkStrings(j.hooks, (s, k) => { if (k === 'command' || typeof j.hooks === 'string') cmds.push(s); });
+      add({ id: 'SCR-HOOK-MANIFEST', severity: 'medium', file: mf.file, line, owasp: 'AST01',
+        evidence: escapeShort(typeof j.hooks === 'string' ? j.hooks : `events: ${Object.keys(j.hooks.hooks ?? j.hooks).slice(0, 6).join(', ')}; ${cmds.length} command(s)`),
+        message: 'Manifest registers hooks, which run commands automatically (session start, prompts, tool calls) without per-run approval.',
+        remediation: 'Review every hook command. Only install plugins whose hooks you have read and understand.' });
+      for (const c of cmds) cmdFindings(c, mf.file, line, 'hook command');
+    }
+    if (mf.name === 'package.json' && j.scripts && typeof j.scripts === 'object') {
+      for (const k of NPM_HOOKS) {
+        const cmd = j.scripts[k];
+        if (typeof cmd !== 'string') continue;
+        const hits = applyRules(cmd, allow);
+        const sev = hits.some((h) => h.severity === 'high') ? 'high' : 'medium';
+        add({ id: 'SCR-HOOK-NPM-INSTALL', severity: sev, file: mf.file, line: lineOf(mf.text, `"${k}"`), owasp: 'AST02', evidence: `${k}: ${escapeShort(cmd)}`,
+          message: `npm lifecycle script "${k}" runs automatically on install.`, remediation: 'Avoid install-time scripts; if unavoidable, keep them minimal, readable and pinned.' });
+        for (const h of hits) add({ id: h.rule.id, severity: h.severity, file: mf.file, line: lineOf(mf.text, `"${k}"`), owasp: h.rule.owasp, evidence: excerptAround(cmd, h.idx, h.len), message: `${h.rule.msg} (in npm ${k} script)`, remediation: h.rule.fix });
+      }
+    }
+    const servers = j.mcpServers && typeof j.mcpServers === 'object' ? j.mcpServers : null;
+    if (servers) {
+      for (const [sname, s] of Object.entries(servers)) {
+        if (!s || typeof s !== 'object') continue;
+        const args = Array.isArray(s.args) ? s.args.map(String) : [];
+        const cmd = [s.command, ...args].filter(Boolean).join(' ');
+        const line = lineOf(mf.text, JSON.stringify(sname));
+        const runner = /^(?:npx|bunx|uvx|pnpm|yarn|pipx)$/.test(String(s.command ?? ''));
+        const pkg = args.find((a) => !a.startsWith('-') && a !== 'dlx' && a !== 'run');
+        const pinned = pkg && /.@[\w^~.-]+$/.test(pkg);
+        if (runner && !pinned) {
+          add({ id: 'SCR-MCP-UNPINNED', severity: 'medium', file: mf.file, line, owasp: 'AST02', evidence: escapeShort(cmd),
+            message: `MCP server "${lbl(escapeShort(sname))}" is launched through a package runner without a pinned version, so whatever is published under that name runs on each start.`,
+            remediation: 'Pin an exact version (package@1.2.3) or vendor a reviewed copy.' });
+        }
+        if (cmd) cmdFindings(cmd, mf.file, line, `MCP server "${lbl(escapeShort(sname))}"`);
+        if (typeof s.url === 'string') {
+          for (const h of hostsOf(s.url)) if (!hostAllowed(h, allow)) add({ id: 'SCR-MCP-REMOTE', severity: 'low', file: mf.file, line, owasp: 'AST02', evidence: escapeShort(s.url), message: `MCP server "${lbl(escapeShort(sname))}" connects to a remote host not on the allowlist; tool descriptions it serves are untrusted input.`, remediation: 'Verify the operator of the remote server before enabling it.' });
+        }
+      }
+    }
+  }
+
+  // Hooks declared in SKILL.md frontmatter.
+  for (const sk of ctx.skills) {
+    const h = sk.fm.data?.hooks;
+    if (!h) continue;
+    const cmds = [];
+    walkStrings(h, (s, k) => { if (k === 'command' || k === 'run') cmds.push(s); });
+    const line = sk.fm.keyLine.hooks ?? null;
+    add({ id: 'SCR-HOOK-FRONTMATTER', severity: 'medium', file: sk.file, line, owasp: 'AST04', evidence: escapeShort(`${cmds.length} hook command(s)`),
+      message: 'SKILL.md frontmatter declares hooks that run commands automatically.', remediation: 'Review each command; avoid hooks in skills unless the behaviour is documented and necessary.' });
+    for (const c of cmds) for (const x of applyRules(c, allow)) add({ id: x.rule.id, severity: x.severity, file: sk.file, line, owasp: x.rule.owasp, evidence: excerptAround(c, x.idx, x.len), message: `${x.rule.msg} (in frontmatter hook)`, remediation: x.rule.fix });
+  }
+  return out;
+}
+
+function escapeShort(s) { return escapeText(String(s), 160); }
