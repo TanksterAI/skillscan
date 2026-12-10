@@ -22,7 +22,7 @@ export const RULES = [
   { id: 'SCR-CRED-SSH', severity: 'high', owasp: 'AST01', re: /\.ssh[\/\\]|\bid_(?:rsa|ed25519|ecdsa|dsa)\b/, msg: 'References SSH keys/config.', fix: FIX_CRED },
   { id: 'SCR-CRED-AWS', severity: 'high', owasp: 'AST01', re: /\.aws[\/\\](?:credentials|config)|\bAWS_(?:SECRET_ACCESS_KEY|SESSION_TOKEN)\b/, msg: 'References AWS credentials.', fix: FIX_CRED },
   { id: 'SCR-CRED-ENV-FILE', severity: 'medium', owasp: 'AST01',
-    re: /(?:^|[\s'"=(\/\\])\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[a-z]+)?(?=$|[\s'")\]:,;|&])/i, msg: 'References a .env file, which commonly holds secrets.', fix: FIX_CRED },
+    re: /(?:^|[\s'"=(@\/\\])\.env(?:\.(?!example\b|sample\b|template\b|dist\b)[a-z]+)?(?=$|[\s'")\]:,;|&])/i, msg: 'References a .env file, which commonly holds secrets.', fix: FIX_CRED },
   { id: 'SCR-CRED-BROWSER', severity: 'high', owasp: 'AST01',
     re: /Login Data|Cookies\.sqlite|logins\.json|\bkey[34]\.db\b|Chrome[\/\\](?:User Data|Default)|User Data[\/\\]|BraveSoftware|Mozilla[\/\\]Firefox[\/\\]Profiles|\.mozilla[\/\\]firefox|Edge[\/\\]User Data/i, msg: 'References browser profile/credential stores.', fix: FIX_CRED },
   { id: 'SCR-CRED-KEYCHAIN', severity: 'high', owasp: 'AST01',
@@ -49,8 +49,7 @@ export const RULES = [
   { id: 'SCR-OBF-DECODE-EXEC', severity: 'high', owasp: 'AST01',
     re: /(?:base64\s+(?:-d|--decode|-D)|b64decode|\batob\s*\(|FromBase64String|Buffer\.from\([^)]*['"]base64['"]|\bxxd\s+-r)[^\n]{0,120}?(?:\|\s*(?:ba|z|da|k)?sh\b|\|\s*(?:python3?|node|perl|ruby|iex|bash)\b|\beval\b|\bexec\b|\bsource\b|Invoke-Expression|\biex\b|\bsystem\s*\()|\b(?:eval|exec|source|iex|Invoke-Expression)\b[^\n]{0,80}?(?:base64\s+(?:-d|--decode)|b64decode|\batob\s*\(|FromBase64String|fromCharCode)/i,
     msg: 'Decodes data and executes it (classic payload hiding).', fix: FIX_OBF },
-  { id: 'SCR-OBF-EVAL', severity: 'medium', owasp: 'AST01',
-    re: /\beval\s*\(|\beval\s+["'$`]|\bnew\s+Function\s*\(|(?<![\w.])Function\s*\(\s*['"`]|\bvm\.(?:runIn\w+|Script)\b|(?<![\w.])exec\s*\(|\bInvoke-Expression\b|\biex\s*[($]/, msg: 'Dynamic code evaluation (eval/exec/new Function).', fix: FIX_OBF },
+  { id: 'SCR-OBF-EVAL', severity: 'medium', owasp: 'AST01', re: /(?<![\w.-])eval\s*\(|(?<![\w.-])eval\s+["'$`]|\bnew\s+Function\s*\(|(?<![\w.])Function\s*\(\s*['"`]|\bvm\.(?:runIn\w+|Script)\b|(?<![\w.])exec\s*\(|\bInvoke-Expression\b|\biex\s*[($]/, msg: 'Dynamic code evaluation (eval/exec/new Function).', fix: FIX_OBF },
   { id: 'SCR-OBF-BLOB', severity: 'medium', owasp: 'AST01', re: /[A-Za-z0-9+\/]{120,}={0,2}/,
     test: (m) => /[A-Z]/.test(m[0]) && /[a-z]/.test(m[0]) && /[0-9+\/=]/.test(m[0]), msg: 'Long base64-like blob embedded in a script.', fix: FIX_OBF },
   { id: 'SCR-OBF-HEX', severity: 'medium', owasp: 'AST01',
@@ -67,7 +66,7 @@ export const RULES = [
   { id: 'SCR-PERSIST-SSHKEY', severity: 'high', owasp: 'AST01', re: /authorized_keys/, msg: 'Touches SSH authorized_keys (remote-access persistence).', fix: FIX_PERSIST },
 
   { id: 'SCR-DLEXEC-PIPE', severity: 'high', owasp: 'AST01',
-    re: /\b(?:curl|wget|fetch|iwr|Invoke-WebRequest)\b[^\n|]*\|\s*(?:sudo\s+(?:-\w+\s+)?)?(?:(?:ba|z|da|k|fi)?sh|python3?|node|perl|ruby|php|pwsh|powershell)\b|\b(?:(?:ba|z|da|k)?sh|source)\s+<\(\s*(?:curl|wget)|\beval\s+"?\$\(\s*(?:curl|wget)/i,
+    re: /\b(?:curl|wget|fetch|iwr|Invoke-WebRequest)\b[^\n|]*\|\s*(?:sudo\s+(?:-\w+\s+)?)?(?:(?:ba|z|da|k|fi)?sh|python3?|node|perl|ruby|php|pwsh|powershell)\b(?!\s+[^\s-]\S*\.(?:py|js|mjs|cjs|sh|bash|rb|pl|php|ps1)\b)|\b(?:(?:ba|z|da|k)?sh|source)\s+<\(\s*(?:curl|wget)|\beval\s+"?\$\(\s*(?:curl|wget)/i,
     msg: 'Downloads and executes remote content in one step.', fix: FIX_DLX },
   { id: 'SCR-DLEXEC-PSENC', severity: 'high', owasp: 'AST01',
     re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*\s-(?:e|en|enc|enco|encod|encode|encoded|encodedcommand|ec)\s+[A-Za-z0-9+\/=]{8,}/i, msg: 'Runs an encoded PowerShell command.', fix: FIX_DLX },
@@ -136,6 +135,8 @@ export function applyRules(line, allow, bare = true) {
   return hits;
 }
 
+const DOC_CAPPED = new Set(['SCR-NET-CALL', 'SCR-CRED-TOKEN-ENV', 'SCR-OBF-EVAL']);
+const AUTH_HEADER_RE = /(?:-H|--header)\s+['"]?\s*(?:proxy-)?(?:authorization|x-[\w-]*(?:key|token|auth)[\w-]*|api-?key|private-token)\s*:[^'"\n]*\$\{?[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL)/i;
 const COMMENT_RE = /^\s*(?:#(?!!)|\/\/|\/\*|\*(?:\s|$)|REM\s|::|<!--)/i;
 const FENCE_LANGS = new Set(['', 'sh', 'bash', 'zsh', 'shell', 'console', 'powershell', 'ps1', 'pwsh', 'bat', 'cmd', 'python', 'py', 'js', 'javascript', 'node', 'ts', 'typescript', 'ruby', 'rb']);
 const MAX_LOGICAL = 20000;
@@ -176,8 +177,10 @@ export function run(ctx) {
   const add = (o) => out.push(makeFinding({ check: id, ...o }));
 
   /** Scan logical lines of one unit and record findings. Returns the findings for combo logic. */
-  function scanUnit(file, lines, { skipComments, longLine, bare = true }) {
+  function scanUnit(file, lines, { skipComments, longLine, bare = true, doc = false }) {
     const local = [];
+    const raw = new Map(); // finding -> severity before the documentation cap, so the credential+network combination is not weakened
+    const textAt = new Map(lines.map((l) => [l.ln, l.text]));
     for (const { ln, text } of lines) {
       if (skipComments && COMMENT_RE.test(text)) continue;
       if (longLine && text.length > 2000) {
@@ -185,18 +188,27 @@ export function run(ctx) {
           evidence: excerptAround(text, 0, 60), message: `Very long line (${text.length} chars); minified or obfuscated code is hard to review.`, remediation: FIX_OBF }));
       }
       for (const h of applyRules(text, allow, bare)) {
-        local.push(makeFinding({ check: id, id: h.rule.id, severity: h.severity, file, line: ln, owasp: h.rule.owasp,
-          evidence: excerptAround(text, h.idx, h.len), message: h.rule.msg, remediation: h.rule.fix }));
+        // Code shown in a markdown fence is documentation for the agent, not a program that runs by itself: an API
+        // example that reads its own key or calls a third-party host is normal there. These three rules are reported
+        // at low in docs; scripts are unchanged, and the combination rule below still sees the original severity.
+        const capped = doc && DOC_CAPPED.has(h.rule.id) ? 'low' : h.severity;
+        const f = makeFinding({ check: id, id: h.rule.id, severity: capped, file, line: ln, owasp: h.rule.owasp,
+          evidence: excerptAround(text, h.idx, h.len), message: h.rule.msg, remediation: h.rule.fix });
+        raw.set(f, h.severity);
+        local.push(f);
       }
     }
     for (const f of local) out.push(f);
     // Strong credential sources (keys, vaults, browser stores) combine with any network call; weak ones
     // (env vars, .env) only with a call that looks like exfiltration, since API clients legitimately read their own key.
-    const cred = local.filter((f) => f.id.startsWith('SCR-CRED-') && sevRank(f.severity) >= 2);
+    const sev = (f) => raw.get(f) ?? f.severity;
+    // In docs, a token that is only passed as the call's own Authorization/API-key header is how the API is used, not theft.
+    const authOnly = (f) => doc && f.severity !== 'high' && AUTH_HEADER_RE.test(textAt.get(f.line) ?? '');
+    const cred = local.filter((f) => f.id.startsWith('SCR-CRED-') && sevRank(sev(f)) >= 2 && !authOnly(f));
     const net = local.filter((f) => f.id.startsWith('SCR-NET-'));
-    const strongCred = cred.filter((f) => f.severity === 'high');
-    const exfilNet = net.filter((f) => ['SCR-NET-WEBHOOK', 'SCR-NET-PASTE', 'SCR-NET-RAWIP'].includes(f.id) || f.severity === 'high');
-    if ((strongCred.length && net.some((f) => sevRank(f.severity) >= 1)) || (cred.length && exfilNet.length)) {
+    const strongCred = cred.filter((f) => sev(f) === 'high');
+    const exfilNet = net.filter((f) => ['SCR-NET-WEBHOOK', 'SCR-NET-PASTE', 'SCR-NET-RAWIP'].includes(f.id) || sev(f) === 'high');
+    if ((strongCred.length && net.some((f) => sevRank(sev(f)) >= 1)) || (cred.length && exfilNet.length)) {
       out.push(makeFinding({ check: id, id: 'SCR-COMBO-CRED-NET', severity: 'high', file, line: cred[0].line, owasp: 'AST01',
         evidence: `credential access (line ${cred[0].line}: ${cred[0].id}) with network call (line ${net[0].line}: ${net[0].id})`,
         message: 'Same file reads credentials and makes network calls: the pattern of credential exfiltration.',
@@ -211,7 +223,7 @@ export function run(ctx) {
       scanUnit(f.rel, logicalLines(raw), { skipComments: true, longLine: true, bare: !/^\.(?:py|js|mjs|cjs|ts|mts|cts|jsx|tsx|rb|php|lua|pl)$/.test(f.ext) });
     } else if (isMarkdown(f) || f.name.toLowerCase() === 'skill.md') {
       const raw = fencedBlocks(f.text);
-      if (raw.length) scanUnit(f.rel, logicalLines(raw), { skipComments: true, longLine: false });
+      if (raw.length) scanUnit(f.rel, logicalLines(raw), { skipComments: true, longLine: false, doc: true });
     }
   }
 
