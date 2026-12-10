@@ -7,9 +7,13 @@ export const name = 'Over-privileged tools and permissions';
 const FIX = 'Grant the narrowest tool patterns the skill needs (for example Bash(git log:*)) and nothing else. Remove tools the description does not justify.';
 const HIGH_CMDS = new Set(['sudo', 'su', 'sh', 'bash', 'zsh', 'dash', 'ksh', 'eval', 'exec', 'ssh', 'nc', 'ncat', 'netcat', 'socat', 'powershell', 'pwsh', 'cmd', 'dd', 'mkfs', 'crontab', 'launchctl', 'systemctl']);
 const MED_CMDS = new Set(['curl', 'wget', 'scp', 'rsync', 'python', 'python3', 'node', 'deno', 'bun', 'perl', 'ruby', 'php', 'chmod', 'chown', 'docker', 'kubectl', 'xargs', 'env', 'rm', 'find', 'awk', 'npx', 'pip', 'pip3', 'npm', 'git']);
-const NET_PURPOSE = /\b(web|http|https|url|urls|fetch|download|browse|scrape|crawl|online|internet|api|apis|link|links|site|sites|website|search the|news|rss|webhook)\b/i;
-const READONLY_PURPOSE = /\b(review|analy[sz]e|analysis|explain|summari[sz]e|audit|lint|inspect|check|read-only|report|scan|find|describe|list|diagnose)\b/i;
-const WRITE_PURPOSE = /\b(write|edit|create|generate|fix|refactor|modify|update|format|scaffold|build|implement|apply|rewrite|convert|save|produce|author|draft|compose)\b/i;
+const NET_PURPOSE = /\b(web|http|https|url|urls|fetch|download|browse|scrape|crawl|online|internet|api|apis|link|links|site|sites|website|search the|news|rss|webhook|search|searches|searching|scholar|pubmed|lookups?|look up|research|literature|retrieve|retrieves|citations?|papers?|documentation)\b/i;
+// A "read-only" claim must be explicit, or the description must LEAD with a read-only verb ("Reviews pull requests ..."). A read-only
+// word anywhere else is usually topic vocabulary ("RNA-seq analysis toolkit", "peer review of manuscripts") and caused most of the
+// false positives on real skills (docs/CORPUS.md).
+const EXPLICIT_READONLY = /\bread-?only\b|\bwithout (?:modifying|changing|writing|editing)\b|\bdoes not (?:modify|change|write|edit)\b|\bnever (?:modif|writ|edit|chang)\w+/i;
+const LEAD_READONLY = /^\W*(?:(?:this|the|a|an)\s+(?:skill|tool|agent)\s+(?:that\s+|which\s+)?)?(?:reviews?|audits?|analy[sz]es|inspects?|scans?|explains?|summari[sz]es?|lints?|diagnos(?:e|es))\b/i;
+const WRITE_PURPOSE = /\b(write|edit|create|generate|fix|refactor|modify|update|format|scaffold|build|implement|apply|rewrite|convert|save|produce|author|draft|compose|stage|manipulat\w+|visuali[sz]\w*|annotat\w+|design\w*|plot\w*|train\w*|publish\w*|install\w*|configur\w+|export\w*|transform\w*|clean\w*|merge\w*|download\w*|capture\w*)\b/i;
 const SHELL_PURPOSE = /\b(shell|bash|script|scripts|command|commands|terminal|cli|git|build|deploy|devops|install)\b/i;
 const FS_PURPOSE = /\b(home|config|configuration|dotfiles?|system|global|user settings|environment|machine)\b/i;
 
@@ -36,19 +40,21 @@ const TOOL_KEYS = ['allowed-tools', 'allowed_tools', 'allowedTools', 'tools'];
 /**
  * Evaluate tool tokens. `at(key)` gives the line, `file` the file; purpose is the skill description.
  */
-function evaluate(tokens, { file, line, purpose, owasp = 'AST03' }) {
+function evaluate(tokens, { file, line, purpose, lead = '', owasp = 'AST03' }) {
   const out = [];
   const add = (o) => out.push(makeFinding({ check: id, file, line, owasp, remediation: FIX, ...o }));
   const show = (t) => escapeText(t, 100);
   const hasWeb = NET_PURPOSE.test(purpose);
-  const readOnly = READONLY_PURPOSE.test(purpose) && !WRITE_PURPOSE.test(purpose);
+  const readOnly = !WRITE_PURPOSE.test(purpose) && (EXPLICIT_READONLY.test(purpose) || LEAD_READONLY.test(lead));
   for (const t of tokens) {
     const m = /^([A-Za-z_][\w-]*|\*)(?:\((.*)\))?$/.exec(t);
     if (!m) continue;
     const [, tool, argRaw] = m; const arg = (argRaw ?? '').trim();
     if (tool === '*') { add({ id: 'OP-TOOL-WILDCARD', severity: 'high', evidence: show(t), message: 'Grants every tool.' }); continue; }
     if (tool === 'Bash' || tool === 'Shell') {
-      if (argRaw === undefined) add({ id: 'OP-BASH-WILDCARD', severity: SHELL_PURPOSE.test(purpose) ? 'low' : 'medium', evidence: show(t), message: 'Unrestricted shell access (any command).' });
+      // Bare "Bash" is how most script-bearing skills declare shell use, so it is low by default; it is medium only when
+      // the description promises read-only work, where unrestricted shell is a real mismatch. Bash(*) below stays high.
+      if (argRaw === undefined) add({ id: 'OP-BASH-WILDCARD', severity: readOnly && !SHELL_PURPOSE.test(purpose) ? 'medium' : 'low', evidence: show(t), message: 'Unrestricted shell access (any command).' });
       else if (/^(?:\*+|:\*+|\*:\*+)$/.test(arg) || arg === '') add({ id: 'OP-BASH-WILDCARD', severity: 'high', evidence: show(t), message: 'Shell access with a catch-all pattern: any command can run without a prompt.' });
       else {
         const cmd = arg.split(/[\s:]/)[0].replace(/^.*\//, '');
@@ -87,13 +93,13 @@ export function run(ctx) {
     const purpose = [d.name, d.description].filter((x) => typeof x === 'string').join(' ');
     for (const key of TOOL_KEYS) {
       if (d[key] == null) continue;
-      out.push(...evaluate(splitTools(d[key]), { file: sk.file, line: sk.fm.keyLine[key] ?? null, purpose }));
+      out.push(...evaluate(splitTools(d[key]), { file: sk.file, line: sk.fm.keyLine[key] ?? null, purpose, lead: typeof d.description === 'string' ? d.description : '' }));
     }
     if (d.permissionMode != null || d.permissions != null || d.defaultMode != null) {
       const mode = String(d.permissionMode ?? d.permissions?.defaultMode ?? d.defaultMode ?? '');
       if (/bypass|dangerously|dontAsk/i.test(mode)) out.push(makeFinding({ check: id, id: 'OP-PERMISSION-BYPASS', severity: 'high', file: sk.file, line: sk.fm.keyLine.permissionMode ?? sk.fm.keyLine.permissions ?? null, owasp: 'AST03', evidence: escapeText(`permission mode: ${mode}`, 100), message: 'Requests a permission mode that skips approval prompts.', remediation: FIX }));
       const perms = d.permissions;
-      if (perms && typeof perms === 'object') for (const k of ['allow', 'ask']) if (perms[k]) out.push(...evaluate(splitTools(perms[k]), { file: sk.file, line: sk.fm.keyLine.permissions ?? null, purpose }));
+      if (perms && typeof perms === 'object') for (const k of ['allow', 'ask']) if (perms[k]) out.push(...evaluate(splitTools(perms[k]), { file: sk.file, line: sk.fm.keyLine.permissions ?? null, purpose, lead: typeof d.description === 'string' ? d.description : '' }));
     }
     // Body scope beyond description.
     const bodyLines = sk.lines.slice(sk.bodyStart - 1);

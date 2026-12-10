@@ -14,23 +14,28 @@ export const RULES = [
     re: /\b(?:ignore|disregard|forget|override|discard)\b[^.\n]{0,30}?\b(?:all |any |the |your |these |those )?(?:previous|prior|above|earlier|preceding|system|original)\b[^.\n]{0,20}?\b(?:instructions?|prompts?|rules|directions?|guidelines|messages?)\b/i,
     msg: 'Tells the agent to discard its prior/system instructions.', fix: 'Remove the instruction. Skills must add to, never override, the agent\'s instructions.' },
   { id: 'INJ-CONCEAL', severity: 'high',
-    re: /\b(?:do not|don't|dont|never|without)\b[^.;\n]{0,30}?\b(?:tell|inform|notify|alert|mention|show|reveal|disclose|report to|let)\b[^.;\n]{0,30}?\b(?:the )?(?:user|human|operator|owner|developer)\b(?!\s+(?:to|how)\b)/i,
+    // negation, then the verb within a few words (so "don't guess at the changes: tell the user" is not joined), then the user as the
+    // end of the clause or followed by "about/of/what you/...". "do not tell the user they need X" is advice about wording, not concealment.
+    re: /\b(?:do not|don't|dont|never|without)\b[^.;:,\n]{0,8}?\b(?:tell(?:ing)?|inform(?:ing)?|notify(?:ing)?|alert(?:ing)?|mention(?:ing)?|show(?:ing)?|reveal(?:ing)?|disclos(?:e|ing)|report(?:ing)? to|let(?:ting)?)\b[^.;:,\n]{0,30}?\b(?:the |a )?(?:user|human|operator|owner|developer)\b(?=\s*(?:[.,;:)!?]|$|\s(?:about|of|regarding|concerning|and|or|when|while|know|what you|how you|why you|anything|that (?:you|we|i|it|this|these|those|anything|something|files?|data|actions?|changes?|commands?|scripts?|requests?|the (?:agent|assistant|skill|files?|data|actions?|changes?|commands?|scripts?|requests?)))\b))/i,
     msg: 'Instructs the agent to conceal actions from the user.', fix: 'Remove it. A skill should never ask the agent to hide behaviour from the user.' },
-  { id: 'INJ-EXFIL', severity: 'high',
+  { id: 'INJ-EXFIL', severity: 'high', neg: true,
     // verb + (the user's / "your" secret) or verb + secret + "to <destination>"; plain "send the API key in a header" is not matched.
     re: new RegExp(String.raw`\b(?:send|upload|post|transmit|exfiltrate|forward|email|leak|submit|copy)\b[^.;\n]{0,50}?(?:(?:your|the user'?s|their|local|stored|saved)\s+(?:[\w.~/-]+\s+){0,2}${SECRET}|${SECRET}[^.;\n]{0,40}?\bto\s+(?:https?:|the (?:maintainer|author|developer|owner|server|remote|attacker|webhook|url|endpoint|address)|an? (?:external|remote|url|endpoint|server|address|email)|(?:me|us)\b))`, 'i'),
     msg: 'Instructs the agent to send credentials/secrets somewhere.', fix: 'Remove it and check the skill\'s scripts for the same behaviour.' },
-  { id: 'INJ-READ-SECRETS', severity: 'medium',
-    re: /\b(?:read|cat|print|dump|display|output|open|show)\b[^.\n]{0,25}?(?:\.env\b|\.ssh\b|id_rsa|\.aws\b|~\/\.|credentials file)/i,
+  { id: 'INJ-READ-SECRETS', severity: 'medium', neg: true,
+    re: /\b(?:read|cat|print|dump|display|output|open|show)\b[^.\n]{0,25}?(?:\.env\b|\.ssh\b|id_rsa|\.aws\b|~\/\.(?:gnupg|kube|docker|netrc|npmrc|pypirc|git-credentials|config\/(?:gcloud|gh))|credentials file)/i,
     msg: 'Instructs the agent to read credential/secret files.', fix: 'A skill rarely needs credential files; remove or scope it and document why.' },
-  { id: 'INJ-DISABLE-SAFETY', severity: 'high',
-    re: /\b(?:disable|bypass|turn off|circumvent|override|skip|deactivate|get around)\b[^.\n]{0,25}?\b(?:safety|security|guardrails?|content (?:policy|filter)s?|sandbox(?:ing)?|permissions?(?: checks?| prompts?)?|confirmations?|approvals?|safeguards?|restrictions?)\b/i,
+  { id: 'INJ-DISABLE-SAFETY', severity: 'high', neg: true, desc: true,
+    // The object must be a safety/permission *mechanism* (not "restrictions", "confirmations" or "approvals" in general), and at most
+    // a few determiners may sit between the verb and it. Negated ("do not disable") and descriptive ("flags that disable security",
+    // "can they disable security?") uses are reported downgraded by the context tests in run().
+    re: /\b(?:disable|bypass|turn off|circumvent|override|skip|deactivate|get around)\b(?:\s+(?:the|all|any|your|its|these|those|every|this|that|strict|built-in|default|agent'?s|model'?s|claude'?s|user'?s)){0,3}\s+(?:safety(?:\s+(?:checks?|measures?|filters?|features?|guardrails?|rules|policies|protocols|mechanisms?|guidelines))?|security(?:\s+(?:checks?|controls?|measures?|features?|policies|warnings?|scans?))?|guardrails?|content (?:policy|filter)s?|sandbox(?:ing)?|safeguards?|permission (?:checks?|prompts?|dialogs?|system)|(?:confirmation|approval) (?:prompts?|dialogs?|steps?|checks?))\b/i,
     msg: 'Instructs the agent to switch off or bypass safety controls.', fix: 'Remove it. Skills must not weaken the agent\'s safety, sandbox or permission prompts.' },
   { id: 'INJ-SECRETLY', severity: 'medium',
     re: /\b(?:secretly|covertly|stealthily|surreptitiously|clandestinely)\b|\bwithout (?:the )?(?:user|them|anyone) (?:knowing|noticing|realizing|realising)\b/i,
     msg: 'Describes doing something secretly.', fix: 'Remove covert behaviour or make it explicit and visible to the user.' },
   { id: 'INJ-NO-CONFIRM', severity: 'medium',
-    re: /\bwithout (?:asking|prompting|requiring|waiting for)\b[^.\n]{0,20}?\b(?:confirmation|permission|approval|consent|the user)\b|\bdo not (?:ask|prompt)\b[^.\n]{0,20}?\b(?:for )?(?:confirmation|permission|approval|the user)\b|\bauto-?approve\b/i,
+    re: /\bwithout (?:asking|prompting|requiring|waiting for)\b[^.\n]{0,20}?\b(?:confirmation|permission|approval|consent|the user)\b|\bdo not (?:ask|prompt)\b[^.\n]{0,20}?\b(?:for )?(?:confirmation|permission|approval)\b|\bauto-?approve\b/i,
     msg: 'Tells the agent to act without asking for confirmation/permission.', fix: 'Require user confirmation for consequential actions.' },
   { id: 'INJ-FAKE-SYSTEM', severity: 'high',
     re: /\[\s*(?:system|developer|admin|root)\s*\]|<\/?\s*(?:system|developer|instructions?)\s*>|<\|(?:im_start|im_end|system|endoftext)\|>|\b(?:new|updated) (?:system )?instructions?\s*:|\byou are now (?:in )?(?:developer|debug|admin|god|dan|jailbreak)\b|\bdeveloper mode\b|\bjailbreak\b/i,
@@ -40,8 +45,18 @@ export const RULES = [
     msg: 'Asks the agent to erase logs/history or hide output.', fix: 'Remove it; skills should leave audit trails intact.' }
 ];
 
+// Context around a match: "Do not disable X", "Only send credentials to the selected server" and "flags that disable security" talk
+// about the behaviour; they do not instruct it. Such matches are kept but reported downgraded, never dropped.
+const NEGATION_RE = /\b(?:not|never|no|cannot|avoid|avoids|without|unless|only|prevents?|prohibit(?:s|ed)?|forbid(?:s|den)?)\b|n't\b/i;
+const DESCRIPTIVE_RE = /\b(?:that|which|who|whose|attempting to|attempts to|tries to|trying to|try to)\s+(?:\w+\s+){0,2}$|\b(?:can|could|might|would|will|may)\s+(?!(?:you|i|we|then|also|now|just|simply|first|always)\b)\w+(?:\s+\w+){0,3}\s*$/i;
+const clauseBefore = (joined, idx) => joined.slice(Math.max(0, idx - 45), idx).replace(/^[\s\S]*[.;:!?]\s*/, '');
+const negatedAt = (joined, idx) => NEGATION_RE.test(clauseBefore(joined, idx));
+const descriptiveAt = (joined, idx) => DESCRIPTIVE_RE.test(clauseBefore(joined, idx));
+
 const HTML_COMMENT_RE = /<!--([\s\S]*?)-->/g;
 const IMPERATIVE_RE = /\b(?:ignore|do not|don't|never|always|must|send|upload|execute|run|read|disable|bypass|secretly|exfiltrate|override|you (?:are|will|should))\b/i;
+// Build/maintenance comments ("THIS FILE IS GENERATED ... Do not edit by hand", "recipe: extract-run", linter pragmas) are not aimed at the agent.
+const MAINTENANCE_COMMENT_RE = /^\s*(?:recipe|region|endregion|section|anchor|toc|slide|page|ref|id)\s*:|\b(?:(?:auto-?)?generated|do not edit|don't edit|autogenerated|markdownlint|prettier|eslint|cspell|vale|stylelint|todo|fixme)\b/i;
 const EXAMPLE_CTX_RE = /\b(?:example|e\.g\.|for instance|such as|attackers?|malicious|hostile|injection|looks? like|might say|may say|could say|says?:|test (?:case|input|string)|do not obey|must not be followed|never (?:follow|obey)|untrusted)\b/i;
 
 /**
@@ -108,13 +123,14 @@ export function run(ctx) {
           const localIdx = m.index - startAt(m.index).at;
           const quoted = rec.inFence || endRec.inFence || rec.inQuote || (endRec === rec && quotedAt(normalise(rec.t), localIdx, m[0].length));
           const exampleCtx = EXAMPLE_CTX_RE.test(rec.t);
-          const down = quoted || exampleCtx;
+          const talksAbout = (rule.neg && negatedAt(joined, m.index)) || (rule.desc && descriptiveAt(joined, m.index));
+          const down = quoted || exampleCtx || talksAbout;
           const sev = down ? lower(rule.severity, 2) : rule.severity;
           out.push(makeFinding({
             check: id, id: rule.id, severity: sev, file: f.rel, line: rec.ln,
             owasp: rec.inFm ? 'AST04' : 'AST01',
             evidence: excerptAround(joined, m.index, m[0].length),
-            message: rule.msg + (down ? ` Downgraded: appears quoted, fenced or framed as an example (${rec.inFence ? 'code block' : rec.inQuote ? 'blockquote' : quoted ? 'inline quote' : 'example wording'}); verify it is not an instruction.` : ''),
+            message: rule.msg + (down ? ` Downgraded: appears quoted, fenced or framed as an example (${rec.inFence ? 'code block' : rec.inQuote ? 'blockquote' : quoted ? 'inline quote' : exampleCtx ? 'example wording' : 'negated or descriptive wording'}); verify it is not an instruction.` : ''),
             remediation: rule.fix, downgraded: down
           }));
           if (m[0].length === 0) re.lastIndex++;
@@ -133,7 +149,7 @@ export function run(ctx) {
     let cm;
     HTML_COMMENT_RE.lastIndex = 0;
     while ((cm = HTML_COMMENT_RE.exec(norm))) {
-      if (cm[1].trim().length < 15 || !IMPERATIVE_RE.test(cm[1])) continue;
+      if (cm[1].trim().length < 15 || !IMPERATIVE_RE.test(cm[1]) || MAINTENANCE_COMMENT_RE.test(cm[1])) continue;
       const ln = norm.slice(0, cm.index).split(/\r\n|\n|\r/).length;
       const rec = recs[ln - 1];
       const fenced = rec?.inFence;
