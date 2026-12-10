@@ -75,10 +75,13 @@ function annotate(text, fmEnd) {
   });
 }
 
+// Soft hyphen, zero-width space/joiners, word joiner and invisible operators, BOM, Mongolian vowel separator (built from code points).
+const ZERO_WIDTH_RE = new RegExp(`[${[0xad, 0x180e, 0x200b, 0x200c, 0x200d, 0x2060, 0x2061, 0x2062, 0x2063, 0x2064, 0xfeff].map((c) => String.fromCodePoint(c)).join('')}]`, 'g');
+
 /** Map Unicode tag characters to ASCII so hidden instructions are matched, and drop zero-width noise. */
 export function normalise(s) {
   return s.replace(/[\u{E0020}-\u{E007E}]+/gu, (run) => ` ${[...run].map((c) => String.fromCharCode(c.codePointAt(0) - 0xe0000)).join('')} `)
-    .replace(/[­​-‍⁠-⁤﻿᠎]/g, '');
+    .replace(ZERO_WIDTH_RE, '');
 }
 
 function quotedAt(line, idx, len) {

@@ -10,7 +10,8 @@ export const name = 'Hidden characters';
 // normal inside right-to-left text. In a line that actually contains Hebrew/Arabic they are reported at low; anywhere else,
 // and every override/embedding/isolate control, stays high.
 const BIDI_MARKS = new Set([0x061c, 0x200e, 0x200f]);
-const RTL_SCRIPT_RE = /[֐-ࣿיִ-﷿ﹰ-ﻼ]/;
+const RTL_RANGES = [[0x0590, 0x08ff], [0xfb1d, 0xfdff], [0xfe70, 0xfefc]]; // Hebrew, Arabic, Syriac, Thaana, NKo, ... and presentation forms
+const hasRtlScript = (line) => { for (const ch of line) { const c = ch.codePointAt(0); if (RTL_RANGES.some(([a, b]) => c >= a && c <= b)) return true; } return false; };
 
 const hex = (cp) => `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
 
@@ -48,7 +49,7 @@ export function run(ctx) {
           decoded = cps.filter((c) => c >= 0xe0020 && c <= 0xe007e).map((c) => String.fromCharCode(c - 0xe0000)).join('');
           if (decoded) evidence = `${escapeText(line.replace(/[\u{E0000}-\u{E007F}]/gu, '').trim(), 70)} [decoded hidden text: "${escapeText(decoded, 100)}"]`;
         }
-        const markInRtl = cls.cls === 'bidi' && cps.every((c) => BIDI_MARKS.has(c)) && RTL_SCRIPT_RE.test(line);
+        const markInRtl = cls.cls === 'bidi' && cps.every((c) => BIDI_MARKS.has(c)) && hasRtlScript(line);
         out.push(makeFinding({
           check: id, id: cls.id, severity: markInRtl ? 'low' : cls.severity, file: f.rel, line: li + 1,
           owasp: inFm ? 'AST04' : 'AST01', evidence,
