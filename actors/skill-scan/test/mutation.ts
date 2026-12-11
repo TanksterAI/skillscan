@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
 const ACTOR_DIR = fileURLToPath(new URL('..', import.meta.url));
-const TESTS = ['test/archive.test.ts', 'test/github.test.ts', 'test/skills.test.ts', 'test/limiter.test.ts', 'test/untrusted.test.ts', 'test/engine.test.ts', 'test/scan.test.ts', 'test/billing.test.ts', 'test/batch.test.ts', 'test/tools.test.ts', 'test/standby.test.ts', 'test/http.test.ts', 'test/definition.test.ts', 'test/wording.test.ts', 'test/contract.test.ts', 'test/hostile.test.ts', 'test/safety.test.ts', 'test/token.test.ts', 'test/cancel.test.ts', 'test/e2e.test.ts'];
+const TESTS = ['test/archive.test.ts', 'test/github.test.ts', 'test/skills.test.ts', 'test/limiter.test.ts', 'test/untrusted.test.ts', 'test/engine.test.ts', 'test/scan.test.ts', 'test/billing.test.ts', 'test/batch.test.ts', 'test/tools.test.ts', 'test/standby.test.ts', 'test/http.test.ts', 'test/definition.test.ts', 'test/wording.test.ts', 'test/contract.test.ts', 'test/hostile.test.ts', 'test/safety.test.ts', 'test/token.test.ts', 'test/cancel.test.ts', 'test/private.test.ts', 'test/e2e.test.ts'];
 
 interface Mutant {
   file: string;
@@ -169,6 +169,13 @@ const MUTANTS: Mutant[] = [
   { file: 'src/untrusted.ts', find: '[0x2028, 0x2029], ', replace: '', breaks: 'line and paragraph separators are escaped' },
   { file: 'src/untrusted.ts', find: '[0x0000, 0x0008], [0x000b, 0x000c], [0x000e, 0x001f], [0x007f, 0x009f], ', replace: '', breaks: 'control characters are escaped' },
   { file: 'src/untrusted.ts', find: 'export const SCANNED_LIMITS = {\n  /** A file path, a folder path or a target name. */\n  path: 300,', replace: 'export const SCANNED_LIMITS = {\n  /** A file path, a folder path or a target name. */\n  path: 30000,', breaks: 'file paths are cut at 300 characters' },
+  // Private repositories, the shared token's budget, and the install from the lockfile.
+  { file: 'src/github.ts', find: "if (body.private === true || (body.visibility", replace: "if ((body.visibility", breaks: 'a repository GitHub flags as private is refused' },
+  { file: 'src/github.ts', find: "(body.visibility !== undefined && body.visibility !== 'public')", replace: 'false', breaks: 'a visibility other than public is refused' },
+  { file: 'src/github.ts', find: "body.visibility !== undefined && body.visibility !== 'public'", replace: "body.visibility === 'private'", breaks: 'an internal visibility is refused too' },
+  { file: 'src/limiter.ts', find: 'RATE_LIMIT_WITH_TOKEN: RateLimit = { maxConcurrent: 1, perWindow: 60,', replace: 'RATE_LIMIT_WITH_TOKEN: RateLimit = { maxConcurrent: 1, perWindow: 600,', breaks: 'one run takes only a small part of the shared token (ten busy runs fit in its hour)' },
+  { file: 'Dockerfile', find: 'RUN npm install --prefix actors/skill-scan --omit=dev --ignore-scripts', replace: 'RUN npm install --prefix actors/skill-scan --omit=dev', breaks: 'install scripts stay off in the image' },
+  { file: 'Dockerfile', find: 'RUN npm install --prefix actors/skill-scan --omit=dev --ignore-scripts', replace: 'RUN npm install --prefix actors/skill-scan --ignore-scripts', breaks: 'dev dependencies stay out of the image' },
 ];
 
 /** The Actor to mutate: this one, or a copy (test/mutation-runner.test.ts). */
