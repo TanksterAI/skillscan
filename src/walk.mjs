@@ -1,5 +1,6 @@
 import { lstatSync, readdirSync, openSync, readSync, closeSync, readlinkSync, realpathSync } from 'node:fs';
 import { join, resolve, extname, sep, isAbsolute, relative } from 'node:path';
+import { hasTextRole, isPatternScanned, EXEC_EXTS } from './roles.mjs';
 
 export const DEFAULT_LIMITS = Object.freeze({
   maxFiles: 500,          // files read/scanned
@@ -24,6 +25,63 @@ function readAll(abs, size) {
 }
 
 /**
+ * UTF-16 detection: a byte-order mark, or NUL bytes that sit almost only on one byte parity (ASCII text in UTF-16).
+ * @returns {'utf16le'|'utf16be'|null}
+ */
+export function detectUtf16(head) {
+  if (head.length >= 2) {
+    if (head[0] === 0xff && head[1] === 0xfe) return 'utf16le';
+    if (head[0] === 0xfe && head[1] === 0xff) return 'utf16be';
+  }
+  const n = Math.min(head.length, 4096) & ~1;
+  if (n < 8) return null;
+  let even = 0; let odd = 0;
+  for (let i = 0; i < n; i++) if (head[i] === 0) { if (i & 1) odd++; else even++; }
+  const total = even + odd;
+  if (total < n * 0.2) return null;
+  // ASCII text in UTF-16 has a NUL on one parity and a printable byte on the other. A font or image can
+  // also be NUL-heavy, so the other parity must be (nearly) all printable ASCII or whitespace.
+  const printableOn = (par) => { let ok = 0; let cnt = 0; for (let i = par; i < n; i += 2) { cnt++; const c = head[i]; if (c === 9 || c === 10 || c === 13 || (c >= 32 && c < 127)) ok++; } return cnt > 0 && ok >= cnt * 0.9; };
+  if (odd >= total * 0.9 && printableOn(0)) return 'utf16le';
+  if (even >= total * 0.9 && printableOn(1)) return 'utf16be';
+  return null;
+}
+function decodeUtf16(buf, kind) {
+  let b = buf.length & 1 ? buf.subarray(0, buf.length - 1) : buf;
+  if (kind === 'utf16be') b = Buffer.from(b).swap16();
+  return b.toString('utf16le').replace(/^\u{FEFF}/u, '');
+}
+
+const VENDOR_MAX_ENTRIES = 5000; const VENDOR_MAX_DEPTH = 8; const VENDOR_MAX_MAGIC = 300;
+/** Bounded look inside a vendored directory for executables (by extension, or PE/ELF/Mach-O magic on extensionless files). Never follows symlinks. */
+function vendoredExecutables(dirAbs, dirRel) {
+  const found = []; let seen = 0; let magicReads = 0;
+  const stack = [[dirAbs, dirRel, 0]];
+  while (stack.length && seen < VENDOR_MAX_ENTRIES) {
+    const [d, r, depth] = stack.pop();
+    let names; try { names = readdirSync(d).sort(byCodeUnit); } catch { continue; }
+    for (const name of names) {
+      if (++seen > VENDOR_MAX_ENTRIES) break;
+      const abs = join(d, name); const rel = `${r}/${name}`;
+      let st; try { st = lstatSync(abs); } catch { continue; }
+      if (st.isSymbolicLink()) continue;
+      if (st.isDirectory()) { if (depth < VENDOR_MAX_DEPTH) stack.push([abs, rel, depth + 1]); continue; }
+      if (!st.isFile()) continue;
+      const ext = extname(name).toLowerCase();
+      if (EXEC_EXTS.has(ext)) { found.push(rel); continue; }
+      if (ext === '' && st.size >= 4 && magicReads < VENDOR_MAX_MAGIC) {
+        magicReads++;
+        try {
+          const h = readHead(abs, 4);
+          if ((h[0] === 0x4d && h[1] === 0x5a) || (h[0] === 0x7f && h[1] === 0x45 && h[2] === 0x4c && h[3] === 0x46) || ((h[0] === 0xcf || h[0] === 0xce) && h[1] === 0xfa && h[2] === 0xed && h[3] === 0xfe) || (h[0] === 0xca && h[1] === 0xfe && h[2] === 0xba && h[3] === 0xbe)) found.push(rel);
+        } catch { /* ignore */ }
+      }
+    }
+  }
+  return found;
+}
+
+/**
  * Walk `root` without following symlinks, honouring the caps in `opts`.
  * @param {string} root
  * @param {Partial<typeof DEFAULT_LIMITS>} [opts]
@@ -37,6 +95,7 @@ export function collect(root, opts = {}) {
   const skipped = [];
   const symlinks = [];
   const vendored = [];
+  const vendoredExec = {};
   let skippedOverflow = 0;
   let totalBytes = 0;
 
@@ -65,7 +124,7 @@ export function collect(root, opts = {}) {
       }
       if (st.isDirectory()) {
         if (IGNORED_DIRS.has(name)) { skip(rel, 'ignored-dir'); continue; }
-        if (VENDORED_DIRS.has(name)) { vendored.push(rel); skip(rel, 'vendored-dir'); continue; }
+        if (VENDORED_DIRS.has(name)) { vendored.push(rel); const ex = vendoredExecutables(abs, rel); if (ex.length) vendoredExec[rel] = ex; skip(rel, 'vendored-dir'); continue; }
         if (depth + 1 > lim.maxDepth) { skip(rel, 'max-depth'); continue; }
         walk(abs, rel, depth + 1);
         continue;
@@ -75,18 +134,29 @@ export function collect(root, opts = {}) {
 
       const size = st.size;
       /** @type {any} */
-      const entry = { rel, abs, size, ext: extname(name).toLowerCase(), name, head: Buffer.alloc(0), text: null, isBinary: false, tooLarge: false, large: size > lim.largeFileBytes };
+      const entry = { rel, abs, size, ext: extname(name).toLowerCase(), name, head: Buffer.alloc(0), text: null, isBinary: false, tooLarge: false, large: size > lim.largeFileBytes, encoding: null, nulStripped: false };
       try {
         entry.head = readHead(abs, Math.min(size, 4096));
-        entry.isBinary = entry.head.subarray(0, 8000).includes(0);
-        if (entry.isBinary) { /* magic-byte checks only */ }
+        const hasNul = entry.head.subarray(0, 8000).includes(0);
+        const utf16 = hasNul || (entry.head.length >= 2 && ((entry.head[0] === 0xff && entry.head[1] === 0xfe) || (entry.head[0] === 0xfe && entry.head[1] === 0xff))) ? detectUtf16(entry.head) : null;
+        const textRole = hasTextRole(name, entry.ext, entry.head);
+        entry.isBinary = hasNul && !utf16;
+        const decodable = !hasNul || utf16 || textRole; // NUL bytes in a file with no text role: a real binary, listed as skipped
+        if (!decodable) skip(rel, 'binary');
         else if (size > lim.maxFileBytes) { entry.tooLarge = true; skip(rel, 'too-large', { size }); }
         else if (totalBytes + size > lim.maxTotalBytes) { entry.tooLarge = true; skip(rel, 'total-bytes', { size }); }
-        else { totalBytes += size; entry.text = readAll(abs, size).toString('utf8'); }
+        else {
+          totalBytes += size;
+          const raw = readAll(abs, size);
+          if (utf16) { entry.encoding = utf16; entry.text = decodeUtf16(raw, utf16); }
+          else if (hasNul) { entry.nulStripped = true; entry.text = raw.toString('utf8').replace(/\0/g, ''); }
+          else entry.text = raw.toString('utf8');
+          if (!isPatternScanned(name, entry.ext, entry.text)) skip(rel, 'unscanned-type');
+        }
       } catch { skip(rel, 'unreadable'); continue; }
       files.push(entry);
     }
   }
   walk(absRoot, '', 0);
-  return { root: absRoot, files, skipped, skippedOverflow, symlinks, vendored, limits: { ...lim }, sep };
+  return { root: absRoot, files, skipped, skippedOverflow, symlinks, vendored, vendoredExec, limits: { ...lim }, sep };
 }

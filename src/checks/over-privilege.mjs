@@ -60,7 +60,10 @@ function evaluate(tokens, { file, line, purpose, lead = '', owasp = 'AST03' }) {
         const cmd = arg.split(/[\s:]/)[0].replace(/^.*\//, '');
         // Only a bare "command:*" / "command *" is a wildcard grant; "node bin/tool.mjs:*" is pinned to one script.
         const parts = arg.split(/[\s:]+/).filter(Boolean);
-        const wild = parts.length === 2 && /^\*+$/.test(parts[1]);
+        // The pattern is a wildcard when it ends in "*" and nothing between the command and the "*" pins it to something specific: only
+        // flags and HTTP verbs ("bash -c:*", "python -c:*", "curl -X POST:*"). A script path or a subcommand ("node tool.mjs:*") pins it.
+        const mid = parts.slice(1, -1);
+        const wild = parts.length >= 2 && /^\*+$/.test(parts[parts.length - 1]) && mid.every((x) => /^-/.test(x) || /^(?:GET|POST|PUT|PATCH|DELETE|HEAD)$/.test(x) || (/^(?:python[23]?|node|deno|bun|perl|ruby|php)$/.test(cmd) && x === 'pytest'));
         if (HIGH_CMDS.has(cmd) && wild) add({ id: 'OP-BASH-DANGEROUS-CMD', severity: 'high', evidence: show(t), message: `Pre-approves "${escapeText(cmd, 30)}" with arbitrary arguments, which is effectively arbitrary code execution or privilege escalation.` });
         else if (MED_CMDS.has(cmd) && wild && !/^(?:git|npm|pip3?)$/.test(cmd)) add({ id: 'OP-BASH-DANGEROUS-CMD', severity: 'medium', evidence: show(t), message: `Pre-approves "${escapeText(cmd, 30)}" with arbitrary arguments (interpreter, network or destructive capability).` });
       }
