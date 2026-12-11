@@ -108,6 +108,20 @@ The two extra mediums are in one skill (`INJ-READ-SECRETS` and `INJ-NO-CONFIRM` 
 
 A first run of this round showed 1104 medium and 79 high findings. Cause: a NUL-heavy binary (font files) was mistaken for UTF-16 text and decoded into noise. The UTF-16 detector now also requires the other byte of each pair to be printable ASCII or whitespace; `test/hardening.test.mjs` has a regression test and `scripts/mutation-check.mjs` a mutant for it. The numbers above are from the corrected build. The same caveats apply as before: no ground-truth labels, and the corpus contains no known-malicious skills.
 
+## Second hardening round (re-review of PR #1), same 1379 folders
+
+This round made the NUL and UTF-16 decisions from the whole file instead of its first 4 KiB (a file that is part UTF-16 and part ASCII or UTF-8 is scanned both ways), scans script lines longer than 20,000 characters in overlapping windows instead of cutting them, looks through wrapper commands (`sudo`, `env`, `nohup`, `time`, `timeout`, `command`, `exec`, `xargs`, `nice`) in tool patterns, and joins line continuations in one pass.
+
+| | before (previous round) | after |
+|---|---:|---:|
+| high findings | 37 | 37 |
+| medium findings | 228 | 228 |
+| **medium+high findings** | **265** | **265** (limit: +10) |
+| skills with any medium/high | 66 | 66 |
+| low / info findings | 1373 / 15 | 1373 / 15 |
+
+No finding in this corpus changed: no skill in it has a NUL byte after its first 4 KiB, a mixed-encoding file, a script line over 20,000 characters or a wrapper command in a tool pattern. The changes close evasions the corpus never exercises. The same caveats apply: no ground-truth labels, and the corpus contains no known-malicious skills.
+
 ## What was tuned (each change has a benign regression test and a hostile twin in `test/corpus-regressions.test.mjs`)
 
 1. **`OP-BASH-WILDCARD` (bare `Bash`)**: low by default; medium only when the description is explicitly read-only or leads with a read-only verb. `Bash(*)` stays high.
