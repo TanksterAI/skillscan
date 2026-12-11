@@ -76,9 +76,10 @@ export function run(ctx) {
       remediation: 'Replace symlinks with real files so that what is reviewed is what runs.' });
   }
   for (const v of ctx.vendored ?? []) {
-    add({ id: 'BIN-VENDORED', severity: 'low', file: v, line: null, owasp: 'AST02',
-      evidence: 'vendored dependency directory',
-      message: 'Bundled dependency directory was not scanned (supply-chain surface).',
+    const exec = ctx.vendoredExec?.[v] ?? [];
+    add({ id: 'BIN-VENDORED', severity: exec.length ? 'medium' : 'low', file: v, line: null, owasp: 'AST02',
+      evidence: exec.length ? `${exec.length} executable file(s) inside: ${escapeText(exec.slice(0, 3).join(', '), 120)}` : 'vendored dependency directory',
+      message: exec.length ? 'Bundled dependency directory contains executable files and was not scanned (supply-chain surface).' : 'Bundled dependency directory was not scanned (supply-chain surface).',
       remediation: 'Do not ship vendored dependencies inside skills; declare and pin them, then review them separately.' });
   }
   return out;

@@ -2,9 +2,10 @@ import { SEVERITIES, sevRank, scrub, escapeText } from './util.mjs';
 
 export const VERSION = '0.1.0';
 export const DISCLAIMER =
-  'Advisory evidence, not a safety verdict. Absence of findings is not proof of safety: a study reported that malicious skills slipped past eight scanners, ' +
-  'and this scanner is a small set of heuristics that can miss things and can flag harmless text. Read the skill yourself, ' +
+  'Advisory evidence, not a safety verdict. Absence of findings is not proof of safety: this scanner is a small set of pattern-based heuristics. ' +
+  'Pattern scanners miss reworded, obfuscated and non-English payloads, and they flag harmless text. Read the skill yourself, ' +
   'run unfamiliar code only in an isolated environment, and verify the publisher.';
+export const TAXONOMY_NOTE = 'The AST ids and names on findings are unverified category labels used by this tool; they have not been checked against a published standard.';
 
 export const OWASP = Object.freeze({
   AST01: 'Malicious skills',
@@ -51,6 +52,7 @@ export function renderHuman(report, { maxFindings = 150 } = {}) {
   L.push(`skillscan ${report.tool.version} - advisory report for ${report.target.name}`);
   L.push('');
   L.push(`NOTE: ${report.disclaimer}`);
+  L.push(`NOTE: ${TAXONOMY_NOTE}`);
   L.push('');
   L.push(`Files examined: ${report.summary.filesScanned}   Skipped or not fully scanned: ${report.summary.filesSkipped}`);
   L.push(`Findings: ${c.high} high, ${c.medium} medium, ${c.low} low, ${c.info} info`);
@@ -76,7 +78,7 @@ export function renderHuman(report, { maxFindings = 150 } = {}) {
     L.push(`${sev.toUpperCase()} (${group.length})`);
     for (const f of group) {
       if (shown++ >= maxFindings) break;
-      L.push(`  [${f.id}] ${f.file}${f.line != null ? `:${f.line}` : ''}  (${f.owasp} ${f.owaspName})${f.downgraded ? ' [downgraded: quoted/example]' : ''}`);
+      L.push(`  [${f.id}] ${f.file}${f.line != null ? `:${f.line}` : ''}  (${f.owasp} ${f.owaspName}, unverified label)${f.downgraded ? ' [downgraded: quoted/example]' : ''}`);
       L.push(`      ${f.message}`);
       if (f.evidence) L.push(`      evidence: ${f.evidence}`);
       L.push(`      fix: ${f.remediation}`);

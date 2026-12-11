@@ -62,11 +62,11 @@ export function run(ctx) {
     const base = toks.filter((t) => !SUSPICIOUS.has(t) && !/^v\d+$/.test(t)).join('-');
     const baseHit = sus.length && base && popular.includes(base);
     if (baseHit) add({ id: 'LOOK-IMPERSONATE', severity: 'medium', message: `Name is the popular skill "${escapeText(base, 60)}" with a suffix/prefix added; may impersonate it. Needs a provenance check.` });
-    else if (lower.length >= 4) {
+    else if (lower.length >= 4 && lower.length <= 100) { // a longer name cannot be within two edits of a popular name
       const sk = skeleton(lower);
       let best = null;
       for (const p of popular) {
-        if (p === lower) continue;
+        if (p === lower || Math.abs(p.length - lower.length) > 2) continue; // length gap first: it is far cheaper than an edit distance
         const dist = Math.min(editDistance(lower, p), editDistance(sk, skeleton(p)));
         // Two edits is only a plausible typo of a long name: at <=9 chars it also joins unrelated names (peer-review ~ pr-review).
         const limit = p.length <= 9 ? 1 : 2;

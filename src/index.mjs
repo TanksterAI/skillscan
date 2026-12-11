@@ -1,5 +1,5 @@
 import { buildContext } from './context.mjs';
-import { finalizeFindings, summarise, DISCLAIMER, VERSION, targetName } from './report.mjs';
+import { finalizeFindings, summarise, DISCLAIMER, TAXONOMY_NOTE, VERSION, targetName } from './report.mjs';
 import { makeFinding, escapeText } from './util.mjs';
 import * as binaries from './checks/binaries.mjs';
 import * as hiddenChars from './checks/hidden-chars.mjs';
@@ -33,6 +33,14 @@ function coverageFindings(ctx) {
   for (const s of (by.unreadable ?? []).slice(0, 20)) {
     add({ id: 'SCAN-SKIPPED-UNREADABLE', severity: 'low', file: s.file, evidence: 'unreadable', message: 'File or directory could not be read.', remediation: 'Fix permissions and rescan.' });
   }
+  for (const f of ctx.files.filter((x) => x.nulStripped).slice(0, 20)) {
+    add({ id: 'SCAN-BINARYISH-TEXT', severity: 'medium', file: f.rel, evidence: 'NUL bytes in a file that should be text; they were removed and the rest was scanned',
+      message: 'File has a text role (markdown, script, SKILL.md, shebang) but contains NUL bytes. That is unusual for text and can be used to hide content from tools that treat the file as binary.', remediation: 'Open the file in a hex viewer and find out why it contains NUL bytes.' });
+  }
+  for (const f of ctx.files.filter((x) => x.encoding).slice(0, 20)) {
+    add({ id: 'SCAN-UTF16-TEXT', severity: f.name.toLowerCase() === 'skill.md' ? 'medium' : 'low', file: f.rel, evidence: `${f.encoding === 'utf16be' ? 'UTF-16BE' : 'UTF-16LE'} text, decoded and scanned`,
+      message: 'File is UTF-16 encoded. Tools that read UTF-8 will not see the same text, so what you review may differ from what a scanner or loader reads.', remediation: 'Convert it to UTF-8 and check that the content is what you expect.' });
+  }
   return out;
 }
 
@@ -58,10 +66,11 @@ export function scan(root, options = {}) {
     }
   }
   const findings = finalizeFindings(raw);
-  const skipped = ctx.skipped.map((s) => ({ ...s, file: escapeText(s.file, 300) }));
+  const skipped = ctx.skipped.map((s) => Object.fromEntries(Object.entries(s).map(([k, v]) => [k, typeof v === 'string' ? escapeText(v, 300) : v])));
   return {
     tool: { name: 'skillscan', version: VERSION },
     disclaimer: DISCLAIMER,
+    taxonomyNote: TAXONOMY_NOTE,
     // The path exactly as the caller gave it (not resolved), so reports built from a relative path carry no local absolute path.
     target: { name: targetName(ctx.root), path: escapeText(String(root), 300) },
     limits: { ...ctx.limits, allowHosts: ctx.allowHosts },
