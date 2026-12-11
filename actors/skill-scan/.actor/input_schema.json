@@ -1,7 +1,7 @@
 {
     "$schema": "https://apify.com/schemas/v1/input.ide.json",
     "title": "Skill Scan",
-    "description": "Each URL is a public GitHub repository or folder that holds one or more skills (a SKILL.md). The repository is downloaded from GitHub's public API with no credentials, read as files and never run or installed. A scan that completes is charged one skill-scan event; an invalid URL, a private or missing repository, a repository over the size limit and every other error are free. The results are advisory evidence, not a safety verdict. For agents, use the Standby URL followed by /mcp instead.",
+    "description": "Each URL is a public GitHub repository or folder that holds one or more skills (a SKILL.md). The repository is downloaded from GitHub's public API with no credential from you or from the repository, read as files and never run or installed. A scan that completes is charged one skill-scan event; an invalid URL, a private or missing repository, a repository over the size limit and every other error are free. The results are advisory evidence, not a safety verdict. For agents, use the Standby URL followed by /mcp instead.",
     "type": "object",
     "schemaVersion": 1,
     "properties": {

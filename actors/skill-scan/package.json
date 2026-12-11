@@ -12,7 +12,7 @@
     "start": "node src/main.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "npm run test:unit && npm run test:e2e && npm run test:runner",
-    "test:unit": "node --test --test-reporter=spec test/archive.test.ts test/github.test.ts test/skills.test.ts test/limiter.test.ts test/untrusted.test.ts test/engine.test.ts test/scan.test.ts test/billing.test.ts test/batch.test.ts test/tools.test.ts test/standby.test.ts test/http.test.ts test/definition.test.ts test/wording.test.ts test/contract.test.ts test/hostile.test.ts test/safety.test.ts test/token.test.ts test/cancel.test.ts",
+    "test:unit": "node --test --test-reporter=spec test/archive.test.ts test/github.test.ts test/skills.test.ts test/limiter.test.ts test/untrusted.test.ts test/engine.test.ts test/scan.test.ts test/billing.test.ts test/batch.test.ts test/tools.test.ts test/standby.test.ts test/http.test.ts test/definition.test.ts test/wording.test.ts test/contract.test.ts test/hostile.test.ts test/safety.test.ts test/token.test.ts test/cancel.test.ts test/private.test.ts",
     "test:e2e": "node --test --test-reporter=spec --test-timeout=180000 test/e2e.test.ts",
     "test:runner": "node --test --test-reporter=spec test/mutation-runner.test.ts",
     "test:mutation": "node test/mutation.ts"
