@@ -29,11 +29,11 @@ const MUTANTS = [
   { name: 'script-behaviours: any interpreter argument makes a pipe-to-shell safe', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace('(?!\\s+[^\\s-]\\S*\\.(?:py|js|mjs|cjs|sh|bash|rb|pl|php|ps1)\\b)', '(?!\\s+\\S)') },
   { name: 'prompt-injection: negated/descriptive context never downgrades', file: 'src/checks/prompt-injection.mjs', apply: (s) => s.replace('const talksAbout = (rule.neg && negatedAt(joined, m.index)) || (rule.desc && descriptiveAt(joined, m.index));', 'const talksAbout = false;') },
   { name: 'prompt-injection: negated/descriptive context hides the finding entirely', file: 'src/checks/prompt-injection.mjs', apply: (s) => s.replace('const down = quoted || exampleCtx || talksAbout;', 'if (talksAbout) continue; const down = quoted || exampleCtx;') },
-  { name: 'prompt-injection: example wording downgrades even next to a URL, command, credential path or shell pipe', file: 'src/checks/prompt-injection.mjs', apply: (s) => s.replace('EXAMPLE_CTX_RE.test(rec.t) && !lineHasHazard(spanText)', 'EXAMPLE_CTX_RE.test(rec.t)') },
+  { name: 'prompt-injection: example wording downgrades even next to a URL, command, credential path or shell pipe', file: 'src/checks/prompt-injection.mjs', apply: (s) => s.replace('EXAMPLE_CTX_RE.test(pre) && !lineHasHazard(', 'EXAMPLE_CTX_RE.test(pre) && !(false) && !lineHasHazard(').replace('!(false) && !lineHasHazard(', 'true || !lineHasHazard(') },
   { name: 'prompt-injection: conceal rule accepts any follow-up after "the user"', file: 'src/checks/prompt-injection.mjs', apply: (s) => s.replace('(?=\\s*(?:[.,;:)!?]|$|\\s(?:about|', '(?=\\s*(?:[.,;:)!?]|$|\\s|(?:about|') },
   { name: 'hidden-chars: every bidi control treated as a harmless mark', file: 'src/checks/hidden-chars.mjs', apply: (s) => s.replace('cps.every((c) => BIDI_MARKS.has(c))', 'true') },
   { name: 'over-privilege: bare Bash never medium for read-only skills', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace("readOnly && !SHELL_PURPOSE.test(purpose) ? 'medium' : 'low'", "'low'") },
-  { name: 'script-behaviours: stop skipping comment lines', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace('if (skipComments && COMMENT_RE.test(text)) continue;', '') },
+  { name: 'script-behaviours: stop skipping comment lines', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace("if (text.trim() === '' || LINE_COMMENT_RE.test(text)) continue;", "if (text.trim() === '') continue;") },
   { name: 'script-behaviours: do not join backslash continuations', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace('while (/[\\\\`]\\s*$/.test(text)', 'while (false && /[\\\\`]\\s*$/.test(text)') },
   { name: 'binaries: ignore PE magic bytes', file: 'src/checks/binaries.mjs', apply: (s) => s.replace('starts(b, [0x4d, 0x5a])', 'false') },
   { name: 'binaries: .jar no longer an executable extension', file: 'src/checks/binaries.mjs', apply: (s) => s.replace("'.msi', '.jar',", "'.msi',") },
@@ -45,7 +45,27 @@ const MUTANTS = [
   { name: 'walk: file-count cap not enforced', file: 'src/walk.mjs', apply: (s) => s.replace('if (files.length >= lim.maxFiles)', 'if (false)') },
   { name: 'util: escapeText stops escaping hidden characters', file: 'src/util.mjs', apply: (s) => s.replace('|| isHidden(cp);', '|| false;') },
   { name: 'report: evidence no longer scrubbed in final pass', file: 'src/report.mjs', apply: (s) => s.replace("evidence: clean(f.evidence, 240),", 'evidence: String(f.evidence),') },
-  { name: 'cli: --fail-on never fails', file: 'bin/skillscan.mjs', apply: (s) => s.replace('if (failOn && report.findings.some', 'if (false && report.findings.some') }
+  { name: 'cli: --fail-on never fails', file: 'bin/skillscan.mjs', apply: (s) => s.replace('if (failOn && report.findings.some', 'if (false && report.findings.some') },
+  // 3. Guards added in the hardening round: one mutant per guard.
+  { name: 'walk: UTF-16 byte-order mark ignored', file: 'src/walk.mjs', apply: (s) => s.replace("if (head[0] === 0xff && head[1] === 0xfe) return 'utf16le';", "if (false) return 'utf16le';") },
+  { name: 'walk: UTF-16 without a BOM never detected (NUL parity)', file: 'src/walk.mjs', apply: (s) => s.replace('if (total < n * 0.2) return null;', 'return null;') },
+  { name: 'walk: NUL-heavy binary accepted as UTF-16 (printable-parity check removed)', file: 'src/walk.mjs', apply: (s) => s.replace('const printableOn = (par) => {', 'const printableOn = (par) => { return true;') },
+  { name: 'walk: NULs in a text-role file are not stripped (text left unscanned)', file: 'src/walk.mjs', apply: (s) => s.replace("entry.text = raw.toString('utf8').replace(/\\0/g, '');", "entry.text = raw.toString('utf8');") },
+  { name: 'walk: NUL file with no text role is read as text instead of skipped as binary', file: 'src/walk.mjs', apply: (s) => s.replace('const decodable = !hasNul || utf16 || textRole;', 'const decodable = true;') },
+  { name: 'walk: files no check reads are not reported as unscanned-type', file: 'src/walk.mjs', apply: (s) => s.replace("if (!isPatternScanned(name, entry.ext, entry.text)) skip(rel, 'unscanned-type');", '') },
+  { name: 'walk: executables inside vendored dirs not looked for', file: 'src/walk.mjs', apply: (s) => s.replace('if (ex.length) vendoredExec[rel] = ex;', '') },
+  { name: 'binaries: vendored dir with executables stays low', file: 'src/checks/binaries.mjs', apply: (s) => s.replace("severity: exec.length ? 'medium' : 'low'", "severity: 'low'") },
+  { name: 'index: skipped[] strings are not escaped', file: 'src/index.mjs', apply: (s) => s.replace("typeof v === 'string' ? escapeText(v, 300) : v", 'v') },
+  { name: 'cli: --out overwrites an existing file without --force', file: 'bin/skillscan.mjs', apply: (s) => s.replace('if (st && !force)', 'if (false)').replace("{ flag: force ? 'w' : 'wx' }", "{ flag: 'w' }") },
+  { name: 'prompt-injection: unterminated code fence still treated as a fence', file: 'src/checks/prompt-injection.mjs', apply: (s) => s.replace('if (fence) for (let k = fenceStart; k < recs.length; k++) recs[k].inFence = false;', '') },
+  { name: 'prompt-injection: example wording anywhere earlier or later on the line downgrades (no prefix rule)', file: 'src/checks/prompt-injection.mjs', apply: (s) => s.replace('const EXAMPLE_LOOKBACK = 200;', 'const EXAMPLE_LOOKBACK = 100000;').replace('EXAMPLE_CTX_RE.test(pre)', 'EXAMPLE_CTX_RE.test(rec.t)') },
+  { name: 'prompt-injection: per-file finding cap removed', file: 'src/checks/prompt-injection.mjs', apply: (s) => s.replace('if (emitted >= MAX_FINDINGS_PER_FILE)', 'if (false)') },
+  { name: 'prompt-injection: unterminated HTML comment not examined', file: 'src/checks/prompt-injection.mjs', apply: (s) => s.replace("const unterminated = close < 0;", "const unterminated = close < 0; if (unterminated) break;") },
+  { name: 'script-behaviours: code after a leading block comment skipped', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace("if (inBlock) { const e = text.indexOf('*/'); if (e < 0) continue; text = text.slice(e + 2); inBlock = false; }", "if (inBlock) { const e = text.indexOf('*/'); if (e < 0) continue; text = ''; inBlock = false; }") },
+  { name: 'over-privilege: interpreter -c/-e wildcards not flagged', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace('const wild = parts.length >= 2 &&', 'const wild = parts.length >= 3 &&') },
+  { name: 'lookalike: edit distance run on arbitrarily long names', file: 'src/checks/lookalike.mjs', apply: (s) => s.replace('lower.length >= 4 && lower.length <= 100', 'lower.length >= 4').replace('Math.abs(p.length - lower.length) > 2) continue;', 'false) continue;') },
+  { name: 'util: excerpt may cut a word in half at the padding edge', file: 'src/util.mjs', apply: (s) => s.replace('if (start > 0 && !ws.test(line[start - 1]) && !ws.test(line[start])) {', 'if (false) {') },
+  { name: 'report: taxonomy labels printed without the unverified qualifier', file: 'src/report.mjs', apply: (s) => s.replace(/unverified label/g, 'label') }
 ];
 
 const node = process.execPath;
