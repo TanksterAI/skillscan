@@ -5,7 +5,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { CHECKS } from '../../../src/index.mjs';
 import { Billing, SKILL_SCAN, type GateRefusal, type ToolAnswer } from '../src/billing.ts';
-import { createLimiter } from '../src/limiter.ts';
+import { RATE_LIMIT, RATE_LIMIT_WITH_TOKEN, createLimiter } from '../src/limiter.ts';
+import { parseGithubUrl } from '../src/github.ts';
 import { FREE_TOOLS, PAID_TOOLS, SCAN_DESCRIPTION, SERVER_VERSION, createActorServer, listChecks, type ScanFn } from '../src/tools.ts';
 import { SCANNED_TEXT_NOTE } from '../src/untrusted.ts';
 import { SCANNED, call, connect, recordingMeter } from './helpers.ts';
@@ -26,9 +27,11 @@ test('tools: the paid and the free tool, as listed', async () => {
   const { tools } = await client.listTools();
   assert.deepEqual(tools.map((t) => t.name).sort(), ['list_checks', 'scan_skill']);
   for (const t of tools) {
-    assert.equal(t.annotations?.readOnlyHint, true, `${t.name} reads only`);
     assert.equal(t.annotations?.destructiveHint, false);
   }
+  // A completed scan is charged, so a client that auto-approves read-only tools must not approve it.
+  assert.equal(tools.find((t) => t.name === 'list_checks')!.annotations?.readOnlyHint, true, 'the free tool reads only');
+  assert.equal(tools.find((t) => t.name === 'scan_skill')!.annotations?.readOnlyHint, false, 'the paid tool is not read-only');
   const scan = tools.find((t) => t.name === 'scan_skill')!;
   assert.equal(scan.annotations?.openWorldHint, true);
   assert.deepEqual(Object.keys(scan.inputSchema.properties as object), ['url'], 'one input: no host, no token, no option');
@@ -151,4 +154,32 @@ test('the description states what the tool does and does not do', () => {
 test('SERVER_VERSION is the package version', () => {
   const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as { version: string };
   assert.equal(SERVER_VERSION, pkg.version);
+});
+
+test('list_checks states the limit this server enforces: one scan at a time, and the count that fits GitHub', async () => {
+  assert.deepEqual([listChecks().limits as Record<string, unknown>].map((l) => [l.concurrentScans, l.scansPerWindow]), [[1, '10 in 60 minutes']]);
+  assert.equal((listChecks(RATE_LIMIT_WITH_TOKEN).limits as Record<string, unknown>).scansPerWindow, '30 in 10 minutes');
+  const client = await connect(setup(async () => SCANNED, { limiter: createLimiter(RATE_LIMIT_WITH_TOKEN) }).factory);
+  const listed = await call(client, 'list_checks');
+  assert.equal(listed.payload.limits.scansPerWindow, '30 in 10 minutes', 'the answer follows the limiter, not a constant');
+  assert.equal(RATE_LIMIT.maxConcurrent, 1);
+  await client.close();
+});
+
+test('a URL that is not a public GitHub URL is refused free without taking a scan slot or a place in the window', async () => {
+  let real = 0;
+  const limiter = createLimiter({ maxConcurrent: 1, perWindow: 2, windowMs: 3_600_000 });
+  const scan: ScanFn = async (url) => (parseGithubUrl(url).ok ? (real++, SCANNED) : failure('invalid_url'));
+  const { meter, factory } = setup(scan, { limiter });
+  const client = await connect(factory);
+  for (const bad of ['https://evil.example/a/b', 'not a url', 'https://github.com/a', 'http://github.com/a/b', 'https://github.com/a/b/issues/1']) {
+    const refused = await call(client, 'scan_skill', { url: bad });
+    assert.deepEqual([refused.isError, refused.payload.error, refused.payload.charged], [true, 'invalid_url', false], bad);
+  }
+  assert.equal(limiter.active(), 0);
+  assert.equal((await call(client, 'scan_skill', { url: URL_OK })).isError, false, 'the first real scan is not refused for the invalid ones');
+  assert.equal((await call(client, 'scan_skill', { url: URL_OK })).isError, false, 'nor the second');
+  assert.equal((await call(client, 'scan_skill', { url: URL_OK })).payload.error, 'rate_limited', 'positive control: the window holds two real starts');
+  assert.deepEqual([real, meter.charges], [2, [SKILL_SCAN, SKILL_SCAN]]);
+  await client.close();
 });

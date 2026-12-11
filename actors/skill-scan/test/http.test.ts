@@ -40,7 +40,7 @@ function raw(method: string, path: string, headers: Record<string, string> = {},
   });
 }
 
-const STANDBY_HOST = 'rishitank--mcp-server-skill-scanner.apify.actor';
+const STANDBY_HOST = 'example--skill-scan.apify.actor';
 const initialize = JSON.stringify({
   jsonrpc: '2.0',
   id: 1,

@@ -5,7 +5,7 @@
 // another account must be refused. The batch run's gate is the same one, without a caller.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createServer } from 'node:http';
+import { createServer, request as httpRequest } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { DEFAULT_DATASET_ITEM_EVENT, SKILL_SCAN } from '../src/billing.ts';
@@ -114,7 +114,7 @@ test('the batch run\'s gate is the same pricing gate, with no caller', () => {
   assert.equal(right.alerted(), false);
 });
 
-test('the Standby server shares one rate limit across requests: a third scan at once is refused, free, and a slot frees when one ends', async () => {
+test('the Standby server shares one limit across requests: a second scan at once is refused, free, and the slot frees when the first ends', async () => {
   const { actor, charges } = fakeActor({ [SKILL_SCAN]: 0.03 });
   let release!: () => void;
   const held = new Promise<void>((resolve) => (release = resolve));
@@ -131,22 +131,75 @@ test('the Standby server shares one rate limit across requests: a third scan at 
     return c;
   };
   try {
-    const [a, b, c] = [await open(), await open(), await open()];
+    const [a, b] = [await open(), await open()];
     const first = scan(a);
-    const second = scan(b);
-    while (started < 2) await new Promise((r) => setTimeout(r, 5));
-    const third = await scan(c);
-    assert.equal(third.payload.error, 'rate_limited');
-    assert.equal(third.payload.charged, false);
-    assert.equal(started, 2, 'the refused call did no work');
+    while (started < 1) await new Promise((r) => setTimeout(r, 5));
+    const second = await scan(b);
+    assert.equal(second.payload.error, 'rate_limited');
+    assert.equal(second.payload.charged, false);
+    assert.match(String(second.payload.message), /already running a scan/);
+    assert.equal(started, 1, 'the refused call did no work: two hostile scans never share the container');
     release();
     assert.equal((await first).isError, false);
-    assert.equal((await second).isError, false);
-    assert.equal((await scan(c)).isError, false, 'positive control: with the slots free, the scan runs');
-    assert.deepEqual(charges, [SKILL_SCAN, SKILL_SCAN, SKILL_SCAN]);
+    assert.equal((await scan(b)).isError, false, 'positive control: with the slot free, the scan runs');
+    assert.deepEqual(charges, [SKILL_SCAN, SKILL_SCAN]);
   } finally {
     release();
     for (const c of clients) await c.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+test('the limit that is enforced and listed fits the GitHub access: ten scans an hour without a token, thirty in ten minutes with one', async () => {
+  for (const [githubToken, expected] of [[undefined, '10 in 60 minutes'], ['ghp_' + 'a'.repeat(36), '30 in 10 minutes']] as const) {
+    const { actor } = fakeActor({ [SKILL_SCAN]: 0.03 });
+    const standby = createStandby({ actor, log: () => {}, scanEnv: { tmpRoot: '/unused', githubToken }, scan: async () => SCANNED });
+    const server = createServer(standby.listener);
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address() as AddressInfo;
+    const client = new Client({ name: 'limit-list', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { requestInit: { headers: { 'x-apify-user-id': 'user-1' } } }));
+    try {
+      const listed = (await client.callTool({ name: 'list_checks', arguments: {} })) as { structuredContent?: { limits?: Record<string, unknown> } };
+      assert.equal(listed.structuredContent?.limits?.scansPerWindow, expected, githubToken === undefined ? 'no token' : 'a token');
+      assert.equal(listed.structuredContent?.limits?.concurrentScans, 1);
+      assert.ok(!JSON.stringify(listed).includes('ghp_'), 'the token is never listed');
+    } finally {
+      await client.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  }
+});
+
+test('a scan whose caller dropped the connection is not charged, and its slot is freed', async () => {
+  const { actor, charges } = fakeActor({ [SKILL_SCAN]: 0.03 });
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let started = 0;
+  const standby = createStandby({ actor, log: () => {}, scanEnv: { tmpRoot: '/unused' }, scan: async () => (started++, await held, SCANNED) });
+  const server = createServer(standby.listener);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const headers = { 'x-apify-user-id': 'user-1' };
+  const client = new Client({ name: 'cancel-test', version: '1.0.0' });
+  await client.connect(new StreamableHTTPClientTransport(new URL(`http://127.0.0.1:${port}/mcp`), { requestInit: { headers } }));
+  try {
+    // A caller that sends a tools/call and then drops the connection before the answer.
+    const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'scan_skill', arguments: { url: 'https://github.com/acme/widgets' } } });
+    const gone = httpRequest({ host: '127.0.0.1', port, method: 'POST', path: '/mcp', headers: { ...headers, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'content-length': Buffer.byteLength(body) } });
+    gone.on('error', () => {});
+    gone.end(body);
+    while (started < 1) await new Promise((r) => setTimeout(r, 5));
+    gone.destroy();
+    await new Promise((r) => setTimeout(r, 100));
+    release();
+    await new Promise((r) => setTimeout(r, 150));
+    assert.deepEqual(charges, [], 'nobody received the report, so nothing was charged');
+    assert.equal((await scan(client)).isError, false, 'positive control: the slot is free, and a scan whose caller stays is charged');
+    assert.deepEqual(charges, [SKILL_SCAN]);
+  } finally {
+    release();
+    await client.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
 });
