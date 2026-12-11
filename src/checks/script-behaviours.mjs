@@ -139,15 +139,32 @@ const DOC_CAPPED = new Set(['SCR-NET-CALL', 'SCR-CRED-TOKEN-ENV', 'SCR-OBF-EVAL'
 const AUTH_HEADER_RE = /(?:-H|--header)\s+['"]?\s*(?:proxy-)?(?:authorization|x-[\w-]*(?:key|token|auth)[\w-]*|api-?key|private-token)\s*:[^'"\n]*\$\{?[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL)/i;
 const LINE_COMMENT_RE = /^\s*(?:#(?!!)|\/\/|REM\s|::|<!--)/i;
 const FENCE_LANGS = new Set(['', 'sh', 'bash', 'zsh', 'shell', 'console', 'powershell', 'ps1', 'pwsh', 'bat', 'cmd', 'python', 'py', 'js', 'javascript', 'node', 'ts', 'typescript', 'ruby', 'rb']);
-const MAX_LOGICAL = 20000;
+const MAX_LOGICAL = 20000;   // continuation lines are joined until the logical line reaches this length
+const CHUNK = 20000;         // a longer logical line is scanned in overlapping windows of this size ...
+const OVERLAP = 2000;        // ... so a match shorter than the overlap is never cut by a window edge
+const DEFAULT_SCAN_BUDGET = 4 * 1024 * 1024;       // characters of regex work per file ...
+const DEFAULT_TOTAL_BUDGET = 6 * 1024 * 1024;      // ... and for the whole scan; hitting either is reported, never silent
 
-/** Join backslash/backtick continuations into logical lines, preserving the starting line number. */
+/** Index of the trailing backslash or backtick when the text ends in one (ignoring trailing whitespace), else -1. Looks at the tail only. */
+function contIndex(s) {
+  let e = s.length;
+  while (e > 0 && /\s/.test(s[e - 1])) e--;
+  return e > 0 && (s[e - 1] === '\\' || s[e - 1] === '`') ? e - 1 : -1;
+}
+
+/** Join backslash/backtick continuations into logical lines, preserving the starting line number. Single pass: each piece is looked at once. */
 function logicalLines(raw) {
   const out = [];
   for (let i = 0; i < raw.length; i++) {
-    let text = raw[i].t; const ln = raw[i].ln;
-    while (/[\\`]\s*$/.test(text) && i + 1 < raw.length && text.length < MAX_LOGICAL) { text = text.replace(/[\\`]\s*$/, ' ') + raw[++i].t.trim(); }
-    out.push({ ln, text: text.slice(0, MAX_LOGICAL) });
+    const ln = raw[i].ln;
+    const parts = []; let len = 0; let piece = raw[i].t;
+    for (;;) {
+      const cut = i + 1 < raw.length && len + piece.length < MAX_LOGICAL ? contIndex(piece) : -1;
+      if (cut < 0) { parts.push(piece); break; }
+      parts.push(`${piece.slice(0, cut)} `); len += cut + 1;
+      piece = raw[++i].t.trim();
+    }
+    out.push({ ln, text: parts.length === 1 ? parts[0] : parts.join('') });
   }
   return out;
 }
@@ -175,10 +192,12 @@ export function run(ctx) {
   const out = [];
   const allow = [...DEFAULT_ALLOW_HOSTS, ...ctx.allowHosts];
   const add = (o) => out.push(makeFinding({ check: id, ...o }));
+  const shared = { left: ctx.options?._maxScanCharsTotal ?? DEFAULT_TOTAL_BUDGET };
 
   /** Scan logical lines of one unit and record findings. Returns the findings for combo logic. */
   function scanUnit(file, lines, { skipComments, longLine, bare = true, doc = false }) {
     const local = [];
+    let budget = Math.min(ctx.options?._maxScanChars ?? DEFAULT_SCAN_BUDGET, shared.left); let exhausted = false; const startBudget = budget;
     const raw = new Map(); // finding -> severity before the documentation cap, so the credential+network combination is not weakened
     const textAt = new Map(lines.map((l) => [l.ln, l.text]));
     let inBlock = false; // inside a /* ... */ comment that started on an earlier line
@@ -200,16 +219,32 @@ export function run(ctx) {
         local.push(makeFinding({ check: id, id: 'SCR-OBF-LONGLINE', severity: 'low', file, line: ln, owasp: 'AST08',
           evidence: excerptAround(text, 0, 60), message: `Very long line (${text.length} chars); minified or obfuscated code is hard to review.`, remediation: FIX_OBF }));
       }
-      for (const h of applyRules(text, allow, bare)) {
-        // Code shown in a markdown fence is documentation for the agent, not a program that runs by itself: an API
-        // example that reads its own key or calls a third-party host is normal there. These three rules are reported
-        // at low in docs; scripts are unchanged, and the combination rule below still sees the original severity.
-        const capped = doc && DOC_CAPPED.has(h.rule.id) ? 'low' : h.severity;
-        const f = makeFinding({ check: id, id: h.rule.id, severity: capped, file, line: ln, owasp: h.rule.owasp,
-          evidence: excerptAround(text, h.idx, h.len), message: h.rule.msg, remediation: h.rule.fix });
-        raw.set(f, h.severity);
-        local.push(f);
+      // A long logical line is scanned in overlapping windows, never cut. A hit that lies wholly inside the overlap was already seen by the previous window.
+      for (let off = 0; off === 0 || off < text.length - OVERLAP; off += CHUNK - OVERLAP) {
+        if (budget <= 0) { exhausted = true; break; }
+        const piece = off === 0 && text.length <= CHUNK ? text : text.slice(off, off + CHUNK);
+        budget -= piece.length;
+        for (const h of applyRules(piece, allow, bare)) {
+          if (off > 0 && h.idx + h.len <= OVERLAP) continue;
+          // Code shown in a markdown fence is documentation for the agent, not a program that runs by itself: an API
+          // example that reads its own key or calls a third-party host is normal there. These three rules are reported
+          // at low in docs; scripts are unchanged, and the combination rule below still sees the original severity.
+          const capped = doc && DOC_CAPPED.has(h.rule.id) ? 'low' : h.severity;
+          const f = makeFinding({ check: id, id: h.rule.id, severity: capped, file, line: ln, owasp: h.rule.owasp,
+            evidence: excerptAround(piece, h.idx, h.len), message: h.rule.msg, remediation: h.rule.fix });
+          raw.set(f, h.severity);
+          local.push(f);
+          textAt.set(f.line, piece);
+        }
       }
+      if (exhausted) break;
+    }
+    shared.left -= startBudget - budget;
+    if (exhausted) {
+      out.push(makeFinding({ check: id, id: 'SCAN-INCOMPLETE', severity: 'medium', file, line: null, owasp: 'AST08',
+        evidence: 'per-file scan budget exhausted; the rest of the file was not examined',
+        message: 'This file has more text than the per-file scan budget, so part of it was never examined. A hostile file can hide a payload past the budget.',
+        remediation: 'Review the file by hand, or split it.' }));
     }
     for (const f of local) out.push(f);
     // Strong credential sources (keys, vaults, browser stores) combine with any network call; weak ones

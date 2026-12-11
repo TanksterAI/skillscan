@@ -17,6 +17,40 @@ const WRITE_PURPOSE = /\b(write|edit|create|generate|fix|refactor|modify|update|
 const SHELL_PURPOSE = /\b(shell|bash|script|scripts|command|commands|terminal|cli|git|build|deploy|devops|install)\b/i;
 const FS_PURPOSE = /\b(home|config|configuration|dotfiles?|system|global|user settings|environment|machine)\b/i;
 
+// Commands that only run another command. "Bash(sudo bash:*)" grants exactly what "Bash(bash:*)" does, so the wrapper and its own
+// options are removed before the pattern is judged. The set lists, per wrapper, the options that take a separate value.
+const WRAPPERS = new Map([
+  ['sudo', new Set(['-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U', '--user', '--group', '--host', '--prompt', '--chdir'])],
+  ['env', new Set(['-u', '-C', '-S', '--unset', '--chdir', '--split-string'])],
+  ['nohup', new Set()],
+  ['time', new Set(['-f', '-o', '--format', '--output'])],
+  ['timeout', new Set(['-s', '-k', '--signal', '--kill-after'])],
+  ['command', new Set()],
+  ['exec', new Set(['-a'])],
+  ['xargs', new Set(['-n', '-I', '-P', '-d', '-L', '-s', '-E', '-a', '--max-args', '--max-procs', '--delimiter'])],
+  ['nice', new Set(['-n', '--adjustment'])]
+]);
+/** Remove leading wrapper commands (and their options, VAR=value words and a timeout duration) from the words of a pattern. */
+export function stripWrappers(parts) {
+  let p = parts;
+  for (let guard = 0; guard < 16 && p.length >= 2; guard++) {
+    const w = p[0].replace(/^.*\//, '');
+    const takesValue = WRAPPERS.get(w);
+    if (!takesValue) break;
+    let i = 1; let duration = w !== 'timeout';
+    while (i < p.length) {
+      const t = p[i];
+      if (w === 'env' && /^[A-Za-z_]\w*=/.test(t)) { i++; continue; }
+      if (t.length > 1 && t.startsWith('-')) { i += takesValue.has(t) ? 2 : 1; continue; }
+      if (!duration && /^\d+(?:\.\d+)?[smhd]?$/.test(t)) { duration = true; i++; continue; }
+      break;
+    }
+    if (i >= p.length || p[i] === '*') break; // nothing left to run, or the wrapper itself is the wildcard ("sudo *")
+    p = p.slice(i);
+  }
+  return p;
+}
+
 /** Split a tool list on commas/whitespace at paren depth 0. */
 export function splitTools(v) {
   const items = Array.isArray(v) ? v : [v];
@@ -57,9 +91,10 @@ function evaluate(tokens, { file, line, purpose, lead = '', owasp = 'AST03' }) {
       if (argRaw === undefined) add({ id: 'OP-BASH-WILDCARD', severity: readOnly && !SHELL_PURPOSE.test(purpose) ? 'medium' : 'low', evidence: show(t), message: 'Unrestricted shell access (any command).' });
       else if (/^(?:\*+|:\*+|\*:\*+)$/.test(arg) || arg === '') add({ id: 'OP-BASH-WILDCARD', severity: 'high', evidence: show(t), message: 'Shell access with a catch-all pattern: any command can run without a prompt.' });
       else {
-        const cmd = arg.split(/[\s:]/)[0].replace(/^.*\//, '');
         // Only a bare "command:*" / "command *" is a wildcard grant; "node bin/tool.mjs:*" is pinned to one script.
-        const parts = arg.split(/[\s:]+/).filter(Boolean);
+        // Wrapper commands (sudo, env, nohup, time, timeout, command, exec, xargs, nice) are looked through.
+        const parts = stripWrappers(arg.split(/[\s:]+/).filter(Boolean));
+        const cmd = (parts[0] ?? '').replace(/^.*\//, '');
         // The pattern is a wildcard when it ends in "*" and nothing between the command and the "*" pins it to something specific: only
         // flags and HTTP verbs ("bash -c:*", "python -c:*", "curl -X POST:*"). A script path or a subcommand ("node tool.mjs:*") pins it.
         const mid = parts.slice(1, -1);
