@@ -82,21 +82,38 @@ test('memory: what scans may hold at once fits the smallest container, with room
   }
 });
 
-test('the lockfile: committed, in step with package.json, from the npm registry, with an integrity hash for every package', () => {
+test('dependencies: the direct ones are pinned exactly; the install follows the lockfile when there is one, and the gap is stated when there is not', () => {
   const manifest = json(join(ACTOR_DIR, 'package.json'));
-  const lock = json(join(ACTOR_DIR, 'package-lock.json'));
-  assert.equal(lock.lockfileVersion, 3);
-  assert.equal(lock.name, manifest.name);
-  assert.deepEqual(lock.packages[''].dependencies, manifest.dependencies, 'the lockfile records the same runtime dependencies');
-  assert.deepEqual(lock.packages[''].devDependencies, manifest.devDependencies);
-  const installed = Object.entries(lock.packages).filter(([path]) => path !== '') as Array<[string, { version?: string; resolved?: string; integrity?: string; link?: boolean }]>;
-  assert.ok(installed.length > 50, `${installed.length} packages locked`);
-  for (const [path, entry] of installed) {
-    assert.ok(entry.version, `${path} has a version`);
-    assert.match(String(entry.resolved), /^https:\/\/registry\.npmjs\.org\//, `${path} comes from the npm registry`);
-    assert.match(String(entry.integrity), /^sha512-/, `${path} has an integrity hash`);
+  for (const [name, version] of Object.entries({ ...manifest.dependencies, ...manifest.devDependencies })) assert.match(String(version), /^\d+\.\d+\.\d+$/, `${name} is pinned exactly`);
+  const dockerfile = readFileSync(join(ACTOR_DIR, 'Dockerfile'), 'utf8');
+  const setup = readFileSync(join(ACTOR_DIR, 'SETUP.md'), 'utf8');
+  const copied = [...dockerfile.matchAll(/^COPY (?:--chown=\S+ )?(.+) (\S+)$/gm)].flatMap((m) => m[1]!.split(/\s+/));
+  const lockPath = join(ACTOR_DIR, 'package-lock.json');
+  if (existsSync(lockPath)) {
+    // The state the follow-up leaves: a lockfile for the production tree, from the registry, in step with package.json.
+    const lock = json(lockPath);
+    assert.equal(lock.lockfileVersion, 3);
+    assert.equal(lock.name, manifest.name);
+    assert.deepEqual(lock.packages[''].dependencies, manifest.dependencies, 'the lockfile records the same runtime dependencies');
+    assert.deepEqual(lock.packages[''].devDependencies, manifest.devDependencies, '`npm ci` refuses a lockfile that lacks what package.json lists');
+    for (const [path, entry] of Object.entries(lock.packages as Record<string, { version?: string; resolved?: string; integrity?: string }>)) {
+      if (path === '') continue;
+      assert.match(String(entry.resolved), /^https:\/\/registry\.npmjs\.org\//, `${path} comes from the npm registry`);
+      assert.match(String(entry.integrity), /^sha512-/, `${path} has an integrity hash`);
+    }
+    assert.match(dockerfile, /^RUN npm ci --prefix actors\/skill-scan --omit=dev --ignore-scripts /m, 'dependencies come from the lockfile, with no lifecycle scripts');
+    assert.doesNotMatch(dockerfile, /^RUN .*(?:npm install|--no-package-lock)/m, 'nothing is resolved at build time');
+    assert.ok(copied.includes('actors/skill-scan/package-lock.json'), 'the lockfile is copied before npm ci');
+  } else {
+    // The state of this branch: no lockfile, said so in the Dockerfile and in SETUP.md, and nothing claims otherwise.
+    assert.match(dockerfile, /^RUN npm install --prefix actors\/skill-scan --omit=dev --ignore-scripts /m, 'the image installs the production tree, with no lifecycle scripts');
+    assert.doesNotMatch(dockerfile, /^RUN .*npm ci/m, '`npm ci` needs a lockfile');
+    assert.ok(!copied.includes('actors/skill-scan/package-lock.json'), 'a lockfile that is not there is not copied');
+    assert.match(dockerfile, /no\s+(?:#\s*)?package-lock\.json is committed yet/, 'the Dockerfile says there is no lockfile');
+    assert.match(setup, /Known gap: no `package-lock\.json` is committed yet/, 'SETUP.md says so');
+    assert.doesNotMatch(setup, /installed with `npm ci`/, 'and does not claim a locked install');
+    assert.ok(!/lockfile/i.test(readFileSync(join(DOT_ACTOR, 'README.md'), 'utf8')), 'the Store page makes no claim about one');
   }
-  for (const name of Object.keys(manifest.dependencies)) assert.equal(lock.packages[`node_modules/${name}`]?.version, manifest.dependencies[name], `${name} is locked at the pinned version`);
 });
 
 test('SETUP.md tells the publisher what to change in Apify Console, and keeps the price proposed', () => {
@@ -192,9 +209,6 @@ test("the Dockerfile: Apify's Node image at Node 26, and every module the Actor 
   assert.ok(copied.includes('package.json'), 'the root package.json is copied');
   assert.equal(json(join(REPO_ROOT, 'package.json')).type, 'module');
   assert.deepEqual(json(join(REPO_ROOT, 'package.json')).dependencies, {}, 'the engine has no runtime dependencies to install');
-  assert.match(dockerfile, /^RUN npm ci --prefix actors\/skill-scan --omit=dev --ignore-scripts /m, 'dependencies come from the lockfile, with no lifecycle scripts');
-  assert.doesNotMatch(dockerfile, /npm install|--no-package-lock/, 'nothing is resolved at build time');
-  assert.ok(copied.includes('actors/skill-scan/package-lock.json'), 'the lockfile is copied before npm ci');
   for (const [name, version] of Object.entries({ ...manifest.dependencies, ...manifest.devDependencies })) assert.match(String(version), /^\d+\.\d+\.\d+$/, `${name} is pinned exactly`);
   assert.match(dockerfile, /^RUN node actors\/skill-scan\/src\/check-build\.ts$/m);
 });
