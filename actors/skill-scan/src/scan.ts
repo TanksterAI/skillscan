@@ -73,8 +73,7 @@ export function fitResult<T extends Obj>(payload: T, maxBytes: number = MAX_RESU
   const skills: Obj[] = Array.isArray(payload.skills) ? payload.skills : [];
   const sorted = skills.map((s) => ({ ...s, report: { ...s.report, findings: [...(s.report?.findings ?? [])].sort((a: Obj, b: Obj) => (RANK[a.severity] ?? 9) - (RANK[b.severity] ?? 9)) } }));
   const totals = sorted.map((s) => s.report.findings.length as number);
-  let keep = Math.max(...totals, 0);
-  let out: Obj;
+  const most = Math.max(...totals, 0);
   const build = (limit: number): Obj => {
     const next = sorted.map((s, i) => {
       const findings = s.report.findings.slice(0, limit);
@@ -86,10 +85,21 @@ export function fitResult<T extends Obj>(payload: T, maxBytes: number = MAX_RESU
     const text = typeof payload.summary?.text === 'string' ? `${payload.summary.text.replace(/ Advisory evidence, not a safety verdict\.$/, '')} The result is over the size limit and shows only the first findings, most severe first. Advisory evidence, not a safety verdict.` : undefined;
     return { ...payload, skills: next, truncated: true, summary: { ...payload.summary, ...(text ? { text } : {}) } };
   };
-  do {
-    keep = Math.floor(keep / 2);
-    out = build(keep);
-  } while (size(out) > maxBytes && keep > 0);
+  // The full result did not fit. Find the most findings per skill that do: the size only grows with the
+  // count, so a binary search over [0, most - 1] finds it. With none shown it is the smallest result there is.
+  let out = build(0);
+  let low = 1;
+  let high = most - 1;
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = build(mid);
+    if (size(candidate) <= maxBytes) {
+      out = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
   return out as T;
 }
 
