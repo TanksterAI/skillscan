@@ -62,6 +62,6 @@ test('a folder that is not a directory is engine_error with the scanner\'s own r
   assert.equal((result as { error: string }).error, 'engine_error');
 });
 
-test('the worker has a memory limit', () => {
-  assert.equal(WORKER_MEMORY_MB, 512);
+test('the worker has a memory limit that leaves room for a scan in the smallest container', () => {
+  assert.equal(WORKER_MEMORY_MB, 192);
 });

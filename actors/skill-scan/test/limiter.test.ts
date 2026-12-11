@@ -1,12 +1,47 @@
 // The per-run rate limit: how many scans may run at once, and how many may start in a window.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { RATE_LIMIT, createLimiter } from '../src/limiter.ts';
+import { RATE_LIMIT, RATE_LIMIT_WITH_TOKEN, createLimiter, rateLimitFor } from '../src/limiter.ts';
 
 const options = { maxConcurrent: 2, perWindow: 3, windowMs: 1000 };
 
-test('the documented limits', () => {
-  assert.deepEqual(RATE_LIMIT, { maxConcurrent: 2, perWindow: 30, windowMs: 10 * 60 * 1000 });
+test('the documented limits: one scan at a time; ten an hour without a GitHub token, thirty in ten minutes with one', () => {
+  assert.deepEqual(RATE_LIMIT, { maxConcurrent: 1, perWindow: 10, windowMs: 60 * 60 * 1000 });
+  assert.deepEqual(RATE_LIMIT_WITH_TOKEN, { maxConcurrent: 1, perWindow: 30, windowMs: 10 * 60 * 1000 });
+  assert.equal(rateLimitFor(false), RATE_LIMIT);
+  assert.equal(rateLimitFor(true), RATE_LIMIT_WITH_TOKEN);
+});
+
+test('the unauthenticated limit fits GitHub: about 5 requests a scan against 60 an hour per address', () => {
+  const REQUESTS_PER_SCAN = 5;
+  assert.ok((RATE_LIMIT.perWindow * REQUESTS_PER_SCAN * 3_600_000) / RATE_LIMIT.windowMs <= 60, 'the limit never asks GitHub for more than an address is given');
+  assert.ok((RATE_LIMIT_WITH_TOKEN.perWindow * REQUESTS_PER_SCAN * 3_600_000) / RATE_LIMIT_WITH_TOKEN.windowMs <= 5000);
+  assert.ok(RATE_LIMIT_WITH_TOKEN.perWindow / RATE_LIMIT_WITH_TOKEN.windowMs > RATE_LIMIT.perWindow / RATE_LIMIT.windowMs, 'a token allows more');
+});
+
+test('a limiter says which limit it enforces', () => {
+  assert.equal(createLimiter().limit, RATE_LIMIT);
+  assert.equal(createLimiter(options).limit, options);
+});
+
+test('with the real limits, a second scan is refused while one runs, and the tenth start in an hour is the last', () => {
+  let now = 0;
+  const limiter = createLimiter(RATE_LIMIT, () => now);
+  const first = limiter.tryAcquire() as { ok: true; release(): void };
+  const second = limiter.tryAcquire();
+  assert.deepEqual([second.ok, (second as { reason?: string }).reason], [false, 'concurrency']);
+  first.release();
+  for (let i = 1; i < RATE_LIMIT.perWindow; i++) {
+    now += 1000;
+    const got = limiter.tryAcquire() as { ok: true; release(): void };
+    assert.equal(got.ok, true, `start ${i + 1}`);
+    got.release();
+  }
+  const eleventh = limiter.tryAcquire();
+  assert.deepEqual([eleventh.ok, (eleventh as { reason?: string }).reason], [false, 'rate']);
+  assert.ok((eleventh as { retryAfterSeconds: number }).retryAfterSeconds > 3000, 'it says to wait most of an hour');
+  now = RATE_LIMIT.windowMs;
+  assert.equal(limiter.tryAcquire().ok, true, 'the first start has left the window');
 });
 
 test('two scans may run at once; a third waits until one ends', () => {
