@@ -32,7 +32,7 @@ export function buildContext(root, options = {}) {
   const skills = [];
   const manifests = [];
   for (const f of walked.files) {
-    if (f.text == null) continue;
+    if (f.text == null || f.extraView) continue;
     if (isSkillFile(f)) {
       const fm = parseFrontmatter(f.text);
       const lines = splitLines(f.text);

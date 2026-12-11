@@ -26,14 +26,16 @@ function readAll(abs, size) {
 
 /**
  * UTF-16 detection: a byte-order mark, or NUL bytes that sit almost only on one byte parity (ASCII text in UTF-16).
+ * The walker calls it on the whole file (sample = Infinity), never on the head alone; the head-only call is a cheap gate for files
+ * that have no text role.
  * @returns {'utf16le'|'utf16be'|null}
  */
-export function detectUtf16(head) {
+export function detectUtf16(head, sample = 4096) {
   if (head.length >= 2) {
     if (head[0] === 0xff && head[1] === 0xfe) return 'utf16le';
     if (head[0] === 0xfe && head[1] === 0xff) return 'utf16be';
   }
-  const n = Math.min(head.length, 4096) & ~1;
+  const n = Math.min(head.length, sample) & ~1;
   if (n < 8) return null;
   let even = 0; let odd = 0;
   for (let i = 0; i < n; i++) if (head[i] === 0) { if (i & 1) odd++; else even++; }
@@ -98,6 +100,7 @@ export function collect(root, opts = {}) {
   const vendoredExec = {};
   let skippedOverflow = 0;
   let totalBytes = 0;
+  let nFiles = 0; // real files; the second view of a mixed-encoding file does not count against the cap
 
   const skip = (file, reason, extra = {}) => {
     if (skipped.length < lim.maxSkippedListed) skipped.push({ file, reason, ...extra });
@@ -130,31 +133,41 @@ export function collect(root, opts = {}) {
         continue;
       }
       if (!st.isFile()) { skip(rel, 'special-file'); continue; }
-      if (files.length >= lim.maxFiles) { skip(rel, 'max-files'); continue; }
+      if (nFiles >= lim.maxFiles) { skip(rel, 'max-files'); continue; }
 
       const size = st.size;
       /** @type {any} */
       const entry = { rel, abs, size, ext: extname(name).toLowerCase(), name, head: Buffer.alloc(0), text: null, isBinary: false, tooLarge: false, large: size > lim.largeFileBytes, encoding: null, nulStripped: false };
       try {
         entry.head = readHead(abs, Math.min(size, 4096));
-        const hasNul = entry.head.subarray(0, 8000).includes(0);
-        const utf16 = hasNul || (entry.head.length >= 2 && ((entry.head[0] === 0xff && entry.head[1] === 0xfe) || (entry.head[0] === 0xfe && entry.head[1] === 0xff))) ? detectUtf16(entry.head) : null;
+        const headNul = entry.head.includes(0);
+        const bom = entry.head.length >= 2 && ((entry.head[0] === 0xff && entry.head[1] === 0xfe) || (entry.head[0] === 0xfe && entry.head[1] === 0xff));
+        const headUtf16 = headNul || bom ? detectUtf16(entry.head) : null;
         const textRole = hasTextRole(name, entry.ext, entry.head);
-        entry.isBinary = hasNul && !utf16;
-        const decodable = !hasNul || utf16 || textRole; // NUL bytes in a file with no text role: a real binary, listed as skipped
+        entry.isBinary = headNul && !headUtf16;
+        // A file with NUL bytes in its head and no text role is a real binary: listed as skipped. Anything that looked like text for
+        // its first 4 KiB, or has a text role, is read in full, and the NUL and UTF-16 decisions are made on the whole file.
+        const decodable = !headNul || headUtf16 || textRole;
         if (!decodable) skip(rel, 'binary');
         else if (size > lim.maxFileBytes) { entry.tooLarge = true; skip(rel, 'too-large', { size }); }
         else if (totalBytes + size > lim.maxTotalBytes) { entry.tooLarge = true; skip(rel, 'total-bytes', { size }); }
         else {
           totalBytes += size;
           const raw = readAll(abs, size);
-          if (utf16) { entry.encoding = utf16; entry.text = decodeUtf16(raw, utf16); }
-          else if (hasNul) { entry.nulStripped = true; entry.text = raw.toString('utf8').replace(/\0/g, ''); }
+          const fullNul = raw.includes(0);
+          const utf16 = fullNul || bom ? detectUtf16(raw, Infinity) : null;
+          if (utf16) {
+            entry.encoding = utf16; entry.text = decodeUtf16(raw, utf16);
+            // A file that is UTF-16 in one place and ASCII/UTF-8 in another is scanned both ways: the decoded text and the bytes as UTF-8 with NULs read as spaces.
+            if (/[\x20-\x7e]{8}/.test(raw.toString('latin1'))) { entry.mixed = true; entry.altText = raw.toString('utf8').replace(/\0/g, ' ').replace(/^[\u{FFFD}\u{FEFF}]+/u, ''); }
+          } else if (fullNul) { entry.nulStripped = true; entry.text = raw.toString('utf8').replace(/\0/g, ''); }
           else entry.text = raw.toString('utf8');
           if (!isPatternScanned(name, entry.ext, entry.text)) skip(rel, 'unscanned-type');
         }
       } catch { skip(rel, 'unreadable'); continue; }
-      files.push(entry);
+      files.push(entry); nFiles++;
+      // Second view of a mixed-encoding file: same names, so every content check reads it like the file itself. It is not counted as a file.
+      if (entry.altText != null) files.push({ ...entry, head: Buffer.alloc(0), text: entry.altText, altText: null, extraView: true, encoding: null, mixed: false });
     }
   }
   walk(absRoot, '', 0);

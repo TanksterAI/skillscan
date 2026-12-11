@@ -34,6 +34,7 @@ export function run(ctx) {
   const largeAt = ctx.options.largeFileBytes ?? ctx.limits.largeFileBytes;
 
   for (const f of ctx.files) {
+    if (f.extraView) continue;
     const lower = f.name.toLowerCase();
     const ext = f.ext;
     const magic = sniff(f.head);
