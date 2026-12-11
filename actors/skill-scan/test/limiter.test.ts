@@ -5,9 +5,9 @@ import { RATE_LIMIT, RATE_LIMIT_WITH_TOKEN, createLimiter, rateLimitFor } from '
 
 const options = { maxConcurrent: 2, perWindow: 3, windowMs: 1000 };
 
-test('the documented limits: one scan at a time; ten an hour without a GitHub token, thirty in ten minutes with one', () => {
+test('the documented limits: one scan at a time; ten an hour without a GitHub token, sixty an hour with one', () => {
   assert.deepEqual(RATE_LIMIT, { maxConcurrent: 1, perWindow: 10, windowMs: 60 * 60 * 1000 });
-  assert.deepEqual(RATE_LIMIT_WITH_TOKEN, { maxConcurrent: 1, perWindow: 30, windowMs: 10 * 60 * 1000 });
+  assert.deepEqual(RATE_LIMIT_WITH_TOKEN, { maxConcurrent: 1, perWindow: 60, windowMs: 60 * 60 * 1000 });
   assert.equal(rateLimitFor(false), RATE_LIMIT);
   assert.equal(rateLimitFor(true), RATE_LIMIT_WITH_TOKEN);
 });
@@ -17,6 +17,10 @@ test('the unauthenticated limit fits GitHub: about 5 requests a scan against 60 
   assert.ok((RATE_LIMIT.perWindow * REQUESTS_PER_SCAN * 3_600_000) / RATE_LIMIT.windowMs <= 60, 'the limit never asks GitHub for more than an address is given');
   assert.ok((RATE_LIMIT_WITH_TOKEN.perWindow * REQUESTS_PER_SCAN * 3_600_000) / RATE_LIMIT_WITH_TOKEN.windowMs <= 5000);
   assert.ok(RATE_LIMIT_WITH_TOKEN.perWindow / RATE_LIMIT_WITH_TOKEN.windowMs > RATE_LIMIT.perWindow / RATE_LIMIT.windowMs, 'a token allows more');
+  // The token is shared by every run of the Actor and no run sees another's use, so one run may take
+  // only a small part of it: at least ten busy runs must fit in the token's hour.
+  const perRunPerHour = (RATE_LIMIT_WITH_TOKEN.perWindow * REQUESTS_PER_SCAN * 3_600_000) / RATE_LIMIT_WITH_TOKEN.windowMs;
+  assert.ok(perRunPerHour * 10 <= 5000, `${perRunPerHour} requests an hour per run: ten runs at once stay within the token's 5,000`);
 });
 
 test('a limiter says which limit it enforces', () => {
