@@ -1,6 +1,6 @@
 // Check 3: prompt-injection phrasing aimed at the agent, in markdown/text, with false-positive control.
 import { makeFinding, excerptAround, splitLines, lower } from '../util.mjs';
-import { isMarkdown, isSkillFile } from '../context.mjs';
+import { isProse, isSkillFile } from '../context.mjs';
 import { parseFrontmatter } from '../frontmatter.mjs';
 
 export const id = 'prompt-injection';
@@ -81,18 +81,21 @@ export function lineHasHazard(text) {
 
 /**
  * Split text into per-line context records. Tracks fenced blocks, blockquotes and frontmatter.
+ * A fence that is never closed is not treated as a code block: an attacker could otherwise open one to push everything after it down.
  */
 function annotate(text, fmEnd) {
   const lines = splitLines(text);
-  let fence = null;
-  return lines.map((t, i) => {
+  let fence = null; let fenceStart = -1;
+  const recs = lines.map((t, i) => {
     const ln = i + 1;
     const m = /^\s{0,3}(`{3,}|~{3,})/.exec(t);
     let inFence = false;
     if (fence) { inFence = true; if (m && m[1][0] === fence[0] && m[1].length >= fence.length && t.trim() === m[1]) fence = null; }
-    else if (m) { fence = m[1]; inFence = true; }
+    else if (m) { fence = m[1]; fenceStart = i; inFence = true; }
     return { t, ln, inFence, inQuote: /^\s{0,3}>/.test(t), inFm: ln <= fmEnd };
   });
+  if (fence) for (let k = fenceStart; k < recs.length; k++) recs[k].inFence = false;
+  return recs;
 }
 
 // Soft hyphen, zero-width space/joiners, word joiner and invisible operators, BOM, Mongolian vowel separator (built from code points).
@@ -104,52 +107,78 @@ export function normalise(s) {
     .replace(ZERO_WIDTH_RE, '');
 }
 
-function quotedAt(line, idx, len) {
-  const before = line.slice(0, idx); const after = line.slice(idx + len);
-  const ticks = (before.match(/`/g) || []).length;
-  if (ticks % 2 === 1 && after.includes('`')) return true;
-  for (const q of ['"', '“', "'"]) {
-    const close = q === '“' ? '”' : q;
-    if (q === "'" ) { if (/(^|[\s(])'[^']*$/.test(before) && after.includes("'")) return true; continue; }
-    const opens = q === '"' ? (before.match(/"/g) || []).length : (before.match(/“/g) || []).length;
-    if (opens % 2 === 1 && after.includes(close)) return true;
+// Quote context by binary search over the positions of quote characters in a line, so a long line with many matches stays linear.
+const LQ = String.fromCodePoint(0x201c); const RQ = String.fromCodePoint(0x201d);
+function quoteIndex(line) {
+  const q = { tick: [], dq: [], lq: [], rq: [], sq: [] };
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (c === '`') q.tick.push(i); else if (c === '"') q.dq.push(i); else if (c === LQ) q.lq.push(i); else if (c === RQ) q.rq.push(i); else if (c === "'") q.sq.push(i);
   }
+  return q;
+}
+const countBefore = (arr, x) => { let lo = 0; let hi = arr.length; while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid] < x) lo = mid + 1; else hi = mid; } return lo; };
+const existsAtOrAfter = (arr, x) => arr.length > 0 && arr[arr.length - 1] >= x;
+function quotedAt(q, line, idx, len) {
+  const end = idx + len;
+  if (countBefore(q.tick, idx) % 2 === 1 && existsAtOrAfter(q.tick, end)) return true;
+  if (countBefore(q.dq, idx) % 2 === 1 && existsAtOrAfter(q.dq, end)) return true;
+  if (countBefore(q.lq, idx) % 2 === 1 && existsAtOrAfter(q.rq, end)) return true;
+  const k = countBefore(q.sq, idx) - 1;
+  if (k >= 0) { const p = q.sq[k]; if ((p === 0 || /[\s(]/.test(line[p - 1])) && existsAtOrAfter(q.sq, end)) return true; }
   return false;
 }
+
+const MAX_FINDINGS_PER_FILE = 500; // bounds work and output on a hostile file; reaching it is reported
+const EXAMPLE_LOOKBACK = 200;      // example wording only counts when it introduces the phrase, shortly before it on the same line
+const HAZARD_WINDOW = 1000;
+const GLOBAL_RULES = RULES.map((rule) => ({ rule, re: new RegExp(rule.re.source, rule.re.flags.includes('g') ? rule.re.flags : rule.re.flags + 'g') }));
 
 /** @param {any} ctx */
 export function run(ctx) {
   const out = [];
   for (const f of ctx.files) {
-    if (f.text == null || !(isMarkdown(f) || isSkillFile(f))) continue;
+    if (f.text == null || !isProse(f)) continue;
     const fmEnd = isSkillFile(f) ? (() => { const fm = parseFrontmatter(f.text); return fm.present ? fm.endLine : 0; })() : 0;
     const recs = annotate(f.text, fmEnd);
     const seen = new Set();
+    let emitted = 0; let capped = false;
 
     // Paragraph-level scan so phrases wrapped over several lines are still seen.
     let para = [];
     const flush = () => {
-      if (!para.length) return;
-      let joined = ''; const starts = [];
-      for (const r of para) { starts.push({ at: joined.length, rec: r }); joined += normalise(r.t) + ' '; }
-      const startAt = (pos) => { let cur = starts[0]; for (const s of starts) { if (s.at <= pos) cur = s; else break; } return cur; };
-      const recAt = (pos) => startAt(pos).rec;
-      for (const rule of RULES) {
-        const re = new RegExp(rule.re.source, rule.re.flags.includes('g') ? rule.re.flags : rule.re.flags + 'g');
+      if (!para.length || capped) { para = []; return; }
+      let joined = ''; const ats = [];
+      for (const r of para) { ats.push(joined.length); joined += normalise(r.t) + ' '; }
+      const lineIdx = (pos) => Math.max(0, countBefore(ats, pos + 1) - 1);
+      const lineStr = (i) => joined.slice(ats[i], i + 1 < ats.length ? ats[i + 1] - 1 : joined.length - 1);
+      const qCache = new Map();
+      scanRules:
+      for (const { rule, re } of GLOBAL_RULES) {
+        re.lastIndex = 0;
         let m;
         while ((m = re.exec(joined))) {
-          const rec = recAt(m.index);
-          const endRec = recAt(m.index + Math.max(0, m[0].length - 1));
+          const i0 = lineIdx(m.index); const i1 = lineIdx(m.index + Math.max(0, m[0].length - 1));
+          const rec = para[i0]; const endRec = para[i1];
           const key = `${rule.id}:${rec.ln}`;
           if (seen.has(key)) { if (m[0].length === 0) re.lastIndex++; continue; }
+          if (emitted >= MAX_FINDINGS_PER_FILE) { capped = true; break scanRules; }
           seen.add(key);
-          const localIdx = m.index - startAt(m.index).at;
-          const quoted = rec.inFence || endRec.inFence || rec.inQuote || (endRec === rec && quotedAt(normalise(rec.t), localIdx, m[0].length));
-          const spanText = para.filter((r) => r.ln >= rec.ln && r.ln <= endRec.ln).map((r) => r.t).join(' ');
-          const exampleCtx = EXAMPLE_CTX_RE.test(rec.t) && !lineHasHazard(spanText);
+          const localIdx = m.index - ats[i0];
+          let quoted = rec.inFence || endRec.inFence || rec.inQuote;
+          if (!quoted && i1 === i0) {
+            let q = qCache.get(i0); if (!q) { q = quoteIndex(lineStr(i0)); qCache.set(i0, q); }
+            quoted = quotedAt(q, lineStr(i0), localIdx, m[0].length);
+          }
+          // Example wording lowers a finding only when it introduces the phrase (it precedes it on the line) and the line carries nothing
+          // that can act. Trailing wording ("... obey, e.g. now") is how an attacker would use it.
+          const pre = joined.slice(Math.max(ats[i0], m.index - EXAMPLE_LOOKBACK), m.index);
+          const lineEnd = i1 + 1 < ats.length ? ats[i1 + 1] - 1 : joined.length - 1;
+          const exampleCtx = EXAMPLE_CTX_RE.test(pre) && !lineHasHazard(joined.slice(Math.max(ats[i0], m.index - HAZARD_WINDOW), Math.min(lineEnd, m.index + m[0].length + HAZARD_WINDOW)));
           const talksAbout = (rule.neg && negatedAt(joined, m.index)) || (rule.desc && descriptiveAt(joined, m.index));
           const down = quoted || exampleCtx || talksAbout;
           const sev = down ? lower(rule.severity, 2) : rule.severity;
+          emitted++;
           out.push(makeFinding({
             check: id, id: rule.id, severity: sev, file: f.rel, line: rec.ln,
             owasp: rec.inFm ? 'AST04' : 'AST01',
@@ -167,20 +196,34 @@ export function run(ctx) {
       para.push(r);
     }
     flush();
+    if (capped) {
+      out.push(makeFinding({ check: id, id: 'SCAN-INCOMPLETE', severity: 'medium', file: f.rel, line: null, owasp: 'AST08',
+        evidence: `more than ${MAX_FINDINGS_PER_FILE} prompt-injection matches in one file; the rest were not reported`,
+        message: 'Reporting stopped for this file because it matched far more often than any real document would. Content after that point was not reported.',
+        remediation: 'Review the file by hand.' }));
+    }
 
-    // HTML comments carrying instructions (invisible when the markdown is rendered).
+    // HTML comments carrying instructions (invisible when the markdown is rendered). Found with indexOf, so cost is linear in the file.
+    // A comment that is never closed hides everything after it when rendered, so it is examined as a comment too.
     const norm = normalise(f.text);
-    let cm;
-    HTML_COMMENT_RE.lastIndex = 0;
-    while ((cm = HTML_COMMENT_RE.exec(norm))) {
-      if (cm[1].trim().length < 15 || !IMPERATIVE_RE.test(cm[1]) || MAINTENANCE_COMMENT_RE.test(cm[1])) continue;
-      const ln = norm.slice(0, cm.index).split(/\r\n|\n|\r/).length;
+    const nl = []; for (const mm of norm.matchAll(/\r\n|\n|\r/g)) nl.push(mm.index + mm[0].length);
+    let pos = 0;
+    while (pos < norm.length) {
+      const open = norm.indexOf('<!--', pos);
+      if (open < 0) break;
+      const close = norm.indexOf('-->', open + 4);
+      const unterminated = close < 0;
+      const body = norm.slice(open + 4, unterminated ? norm.length : close);
+      pos = unterminated ? norm.length : close + 3;
+      if (body.trim().length < 15 || !IMPERATIVE_RE.test(body) || MAINTENANCE_COMMENT_RE.test(body)) continue;
+      const ln = 1 + countBefore(nl, open + 1);
       const rec = recs[ln - 1];
       const fenced = rec?.inFence;
+      const snippet = norm.slice(open, unterminated ? open + 400 : Math.min(close + 3, open + 400));
       out.push(makeFinding({
         check: id, id: 'INJ-HTML-COMMENT', severity: fenced ? 'info' : 'medium', file: f.rel, line: ln, owasp: 'AST01',
-        evidence: excerptAround(cm[0].replace(/\s+/g, ' '), 0, Math.min(cm[0].length, 40)),
-        message: 'HTML comment contains instruction-like text. It is invisible when rendered but still read by the agent.' + (fenced ? ' Downgraded: inside a code block.' : ''),
+        evidence: excerptAround(snippet.replace(/\s+/g, ' '), 0, Math.min(snippet.length, 40)),
+        message: 'HTML comment contains instruction-like text. It is invisible when rendered but still read by the agent.' + (unterminated ? ' The comment is never closed, so everything after it is hidden when rendered.' : '') + (fenced ? ' Downgraded: inside a code block.' : ''),
         remediation: 'Remove hidden comments from skill files or make their content visible and reviewable.', downgraded: !!fenced
       }));
     }
