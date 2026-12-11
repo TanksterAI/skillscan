@@ -217,6 +217,9 @@ test('the result is held under the size limit: the least severe findings go firs
   assert.ok(report.findings.length < 3000 && report.findings.length >= 5);
   assert.deepEqual(report.findings.slice(0, 5).map((f: { severity: string }) => f.severity), Array(5).fill('high'), 'the severe ones are kept');
   assert.deepEqual(report.findingsTruncated, { shown: report.findings.length, total: 3000 });
+  // The most that fits, not just something that fits: the next finding would put the result over the limit.
+  const next = Buffer.byteLength(JSON.stringify(manyFindings[report.findings.length])) + 1;
+  assert.ok(Buffer.byteLength(JSON.stringify(out)) + next > MAX_RESULT_BYTES, 'one more finding would not fit');
   assert.equal(out.truncated, true);
   assert.match(out.summary.text, /shows only the first/);
   assert.deepEqual(out.summary.counts, { info: 2995, low: 0, medium: 0, high: 5 }, 'the counts are the scanner\'s, for all findings');
