@@ -59,7 +59,7 @@ interface Started {
 const IMAGE = process.env.SKILL_SCAN_E2E_IMAGE;
 
 function startActor(storage: string, env: Record<string, string>): Started {
-  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('APIFY_') && !k.startsWith('ACTOR_') && !k.startsWith('CRAWLEE_') && k !== TEST_GITHUB_ENV));
+  const clean = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('APIFY_') && !k.startsWith('ACTOR_') && !k.startsWith('CRAWLEE_') && k !== TEST_GITHUB_ENV && k !== 'GITHUB_TOKEN'));
   const storageIn = IMAGE ? '/storage' : storage;
   const actorEnv: Record<string, string> = { APIFY_LOCAL_STORAGE_DIR: storageIn, CRAWLEE_STORAGE_DIR: storageIn, CRAWLEE_PURGE_ON_START: '0', [TEST_GITHUB_ENV]: `http://127.0.0.1:${new URL(github.base).port}`, ...env };
   let child: ChildProcess;
@@ -133,6 +133,7 @@ test('batch: one item per URL; the scan that completes is charged, every other i
   assert.ok(out[0]!.skills[0].report.findings.length > 0, 'the script line is reported');
   assert.match(out[0]!.summary.text, /not a safety verdict/);
   assert.ok(github.seen.length > 0 && github.seen.every((r) => !r.headers.authorization && !r.headers.cookie), 'no credentials sent');
+  assert.match(started.output(), /Scanning with no GitHub token/);
   assert.ok(!JSON.stringify(out).includes('pw-9f3k2'), 'a password in a URL is not stored');
   assert.deepEqual(chargingLog(storage).map((c) => [c.eventName, c.chargedCount]), [[SKILL_SCAN, 1]], 'exactly the one completed scan, charged after its item was written');
   assert.equal(charged(storage, DEFAULT_DATASET_ITEM_EVENT), 0);
@@ -238,4 +239,61 @@ test('Standby: an agent lists, scans, errs, and is refused at the spending limit
   assert.equal(await started.exited, 0, `a SIGTERM shuts the Actor down cleanly:\n${started.output()}`);
   assert.deepEqual(chargingLog(storage).map((c) => [c.eventName, c.chargedCount]), [[SKILL_SCAN, 1], [SKILL_SCAN, 1]], `exactly two scans charged, and no dataset items in Standby:\n${started.output()}`);
   assert.equal(items(storage).length, 0);
+});
+
+test('Standby with a GitHub token: it is sent to GitHub, the limit is the higher one, and it is in no log, result or dataset', async () => {
+  github.repos.clear();
+  github.seen.length = 0;
+  repo('good');
+  const token = 'ghp_' + 'Qw5'.repeat(12);
+  const storage = newStorage();
+  const port = await freePort();
+  const started = startActor(storage, { ...PPE, APIFY_META_ORIGIN: 'STANDBY', ACTOR_WEB_SERVER_PORT: String(port), GITHUB_TOKEN: token });
+  const base = `http://127.0.0.1:${port}`;
+  let answers = '';
+  try {
+    await waitReady(base, started);
+    const client = new Client({ name: 'e2e-agent', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));
+    const listed = await callTool(client, 'list_checks');
+    assert.equal(listed.payload.limits.scansPerWindow, '30 in 10 minutes');
+    const scanned = await callTool(client, 'scan_skill', { url: url('good') });
+    assert.equal(scanned.payload.status, 'scanned', JSON.stringify(scanned.payload).slice(0, 400));
+    const failed = await callTool(client, 'scan_skill', { url: url('missing') });
+    assert.equal(failed.payload.error, 'repo_not_found');
+    answers = JSON.stringify([listed, scanned, failed]);
+    await client.close();
+  } finally {
+    started.child.kill('SIGTERM');
+  }
+  await started.exited;
+  assert.ok(github.seen.length >= 4 && github.seen.every((r) => r.headers.authorization === `Bearer ${token}`), 'sent on every request to the API');
+  assert.match(started.output(), /Scanning with a GitHub token/);
+  assert.ok(!started.output().includes(token), 'not in the Actor\'s output');
+  assert.ok(!answers.includes(token), 'not in an answer');
+  const stored = [...chargingLog(storage), ...items(storage)];
+  assert.ok(!JSON.stringify(stored).includes(token), 'not in the charging log or the dataset');
+});
+
+test('Standby with a value that is not a token: ignored with a notice that does not repeat it, and the lower limit', async () => {
+  github.repos.clear();
+  github.seen.length = 0;
+  const bad = 'not a token, with spaces and more than twenty characters';
+  const storage = newStorage();
+  const port = await freePort();
+  const started = startActor(storage, { ...PPE, APIFY_META_ORIGIN: 'STANDBY', ACTOR_WEB_SERVER_PORT: String(port), GITHUB_TOKEN: bad });
+  const base = `http://127.0.0.1:${port}`;
+  try {
+    await waitReady(base, started);
+    const client = new Client({ name: 'e2e-agent', version: '1.0.0' });
+    await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));
+    assert.equal((await callTool(client, 'list_checks')).payload.limits.scansPerWindow, '10 in 60 minutes');
+    await client.close();
+  } finally {
+    started.child.kill('SIGTERM');
+  }
+  await started.exited;
+  assert.match(started.output(), /GITHUB_TOKEN is set but is not in the shape of a GitHub token/);
+  assert.match(started.output(), /Scanning with no GitHub token/);
+  assert.ok(!started.output().includes(bad), 'the value is not repeated');
 });

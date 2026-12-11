@@ -17,7 +17,8 @@ import { MAX_URLS } from '../src/batch.ts';
 import { SKILL_SCAN } from '../src/billing.ts';
 import { parseGithubUrl } from '../src/github.ts';
 import { MCP_PATH } from '../src/http.ts';
-import { RATE_LIMIT } from '../src/limiter.ts';
+import { WORKER_MEMORY_MB } from '../src/engine.ts';
+import { RATE_LIMIT, RATE_LIMIT_WITH_TOKEN } from '../src/limiter.ts';
 import { ENGINE_TIMEOUT_MS, MAX_RESULT_BYTES, SCAN_DEADLINE_MS } from '../src/scan.ts';
 import { MAX_SKILL_FOLDERS } from '../src/skills.ts';
 import { FREE_TOOLS, PAID_TOOLS } from '../src/tools.ts';
@@ -67,10 +68,49 @@ test('a scan ends well inside the platform request timeout, and the engine insid
   assert.ok(SCAN_DEADLINE_MS + 6000 < 5 * 60_000, 'a scan and its charge end inside a 5-minute request timeout');
 });
 
-test('memory: the scan holds an archive, its expansion and a 512 MB worker', () => {
+test('memory: what scans may hold at once fits the smallest container, with room for the process', () => {
   assert.equal(actor.defaultMemoryMbytes, 1024);
   assert.ok(actor.minMemoryMbytes <= actor.defaultMemoryMbytes && actor.defaultMemoryMbytes <= actor.maxMemoryMbytes);
-  assert.ok(actor.minMemoryMbytes >= 512);
+  assert.ok(actor.minMemoryMbytes >= 1024, 'a hostile scan was measured at about 465 MB of the process; 512 MB would leave no margin');
+  // One scan holds the download, its expansion (the gunzip may overshoot the cap by 8 MiB before it is
+  // refused) and the scanner thread's heap. A hostile repository is the input, so assume every cap is
+  // reached, and that the process itself (Node, the Apify SDK, the MCP server) takes 200 MB.
+  const perScan = (ARCHIVE_LIMITS.maxCompressedBytes + ARCHIVE_LIMITS.maxExpandedBytes + 8 * MiB) / MiB + WORKER_MEMORY_MB;
+  for (const limit of [RATE_LIMIT, RATE_LIMIT_WITH_TOKEN]) {
+    assert.equal(limit.maxConcurrent, 1, 'two hostile scans must never share the container');
+    assert.ok(limit.maxConcurrent * perScan + 200 <= actor.minMemoryMbytes, `${limit.maxConcurrent} x ${perScan} MB and 200 MB for the process fit ${actor.minMemoryMbytes} MB`);
+  }
+});
+
+test('the lockfile: committed, in step with package.json, from the npm registry, with an integrity hash for every package', () => {
+  const manifest = json(join(ACTOR_DIR, 'package.json'));
+  const lock = json(join(ACTOR_DIR, 'package-lock.json'));
+  assert.equal(lock.lockfileVersion, 3);
+  assert.equal(lock.name, manifest.name);
+  assert.deepEqual(lock.packages[''].dependencies, manifest.dependencies, 'the lockfile records the same runtime dependencies');
+  assert.deepEqual(lock.packages[''].devDependencies, manifest.devDependencies);
+  const installed = Object.entries(lock.packages).filter(([path]) => path !== '') as Array<[string, { version?: string; resolved?: string; integrity?: string; link?: boolean }]>;
+  assert.ok(installed.length > 50, `${installed.length} packages locked`);
+  for (const [path, entry] of installed) {
+    assert.ok(entry.version, `${path} has a version`);
+    assert.match(String(entry.resolved), /^https:\/\/registry\.npmjs\.org\//, `${path} comes from the npm registry`);
+    assert.match(String(entry.integrity), /^sha512-/, `${path} has an integrity hash`);
+  }
+  for (const name of Object.keys(manifest.dependencies)) assert.equal(lock.packages[`node_modules/${name}`]?.version, manifest.dependencies[name], `${name} is locked at the pinned version`);
+});
+
+test('SETUP.md tells the publisher what to change in Apify Console, and keeps the price proposed', () => {
+  const setup = readFileSync(join(ACTOR_DIR, 'SETUP.md'), 'utf8');
+  assert.match(setup, /Remove `apify-default-dataset-item`/);
+  assert.match(setup, /only the event\s+\*\*`skill-scan`\*\*/);
+  assert.match(setup, new RegExp(`proposed price is\\s+\\*\\*\\$${PRICE_USD.toFixed(2).replace('.', '\\.')}\\*\\*`));
+  assert.match(setup, /stays proposed until the publisher approves it/);
+  assert.match(setup, /`GITHUB_TOKEN`/);
+  assert.match(setup, /tick "Secret"/);
+  assert.match(setup, /Public repositories \(read-only\)/);
+  assert.match(setup, /pay per event/i);
+  assert.ok(setup.includes(`${RATE_LIMIT.perWindow} scans an hour`) && setup.includes(`${RATE_LIMIT_WITH_TOKEN.perWindow} scans in ${RATE_LIMIT_WITH_TOKEN.windowMs / 60000} minutes`), 'the limits it states are the code\'s');
+  assert.ok(!/GITHUB_TOKEN[=:]\s*\S*(ghp_|github_pat_)/.test(setup), 'no token in the file');
 });
 
 test("the input schema is valid, and its limits are the code's", () => {
@@ -139,7 +179,7 @@ test("the Dockerfile: Apify's Node image at Node 26, and every module the Actor 
   const dockerfile = readFileSync(fromDotActor(actor.dockerfile), 'utf8');
   const manifest = json(join(ACTOR_DIR, 'package.json'));
   assert.equal(manifest.engines.node, '>=26');
-  assert.match(dockerfile, /^FROM apify\/actor-node:26-slim(@sha256:[0-9a-f]{64})?$/m);
+  assert.match(dockerfile, /^FROM apify\/actor-node:26-slim@sha256:[0-9a-f]{64}$/m, 'the base image is pinned by tag and by digest');
   assert.match(dockerfile, /^USER myuser$/m);
   assert.match(dockerfile, /^CMD \["node", "actors\/skill-scan\/src\/main\.ts"\]$/m);
   const graph = [...new Set([...importGraph(join(ACTOR_DIR, 'src', 'main.ts')), ...importGraph(join(ACTOR_DIR, 'src', 'check-build.ts')), ...importGraph(join(ACTOR_DIR, 'src', 'engine-worker.ts'))])];
@@ -152,7 +192,9 @@ test("the Dockerfile: Apify's Node image at Node 26, and every module the Actor 
   assert.ok(copied.includes('package.json'), 'the root package.json is copied');
   assert.equal(json(join(REPO_ROOT, 'package.json')).type, 'module');
   assert.deepEqual(json(join(REPO_ROOT, 'package.json')).dependencies, {}, 'the engine has no runtime dependencies to install');
-  assert.match(dockerfile, /^RUN npm install --prefix actors\/skill-scan --omit=dev --ignore-scripts --no-package-lock /m);
+  assert.match(dockerfile, /^RUN npm ci --prefix actors\/skill-scan --omit=dev --ignore-scripts /m, 'dependencies come from the lockfile, with no lifecycle scripts');
+  assert.doesNotMatch(dockerfile, /npm install|--no-package-lock/, 'nothing is resolved at build time');
+  assert.ok(copied.includes('actors/skill-scan/package-lock.json'), 'the lockfile is copied before npm ci');
   for (const [name, version] of Object.entries({ ...manifest.dependencies, ...manifest.devDependencies })) assert.match(String(version), /^\d+\.\d+\.\d+$/, `${name} is pinned exactly`);
   assert.match(dockerfile, /^RUN node actors\/skill-scan\/src\/check-build\.ts$/m);
 });
@@ -169,7 +211,8 @@ test('the README says what the Actor does, what it costs and what it will not do
   assert.ok(readme.includes(SCANNED_TEXT_NOTE), 'the data note, word for word');
   assert.match(readme, /Nothing is run, installed or imported/);
   assert.match(readme, /Only GitHub's own hosts are contacted:\*\* `api\.github\.com` and `codeload\.github\.com`/);
-  assert.match(readme, /No credentials/);
+  assert.match(readme, /No credentials from you or from a repository/);
+  assert.match(readme, /optional GitHub token that has no repository permissions/);
   assert.doesNotMatch(readme, /daily test/i);
 });
 
@@ -178,7 +221,10 @@ test("the README's numbers are the code's constants", () => {
   for (const c of CHECKS) assert.ok(readme.includes(`| \`${c.id}\` |`), c.id);
   assert.ok(readme.includes(`A download over ${ARCHIVE_LIMITS.maxCompressedBytes / MiB} MiB, an archive that expands past ${ARCHIVE_LIMITS.maxExpandedBytes / MiB} MiB, more than ${ARCHIVE_LIMITS.maxEntries.toLocaleString('en-US')} entries, a file over ${ARCHIVE_LIMITS.maxFileBytes / MiB} MiB or a path nested deeper than ${ARCHIVE_LIMITS.maxDepth} levels is refused, free`));
   assert.ok(readme.includes(`A scan stops after ${SCAN_DEADLINE_MS / 1000} seconds, and the scanner itself after ${ENGINE_TIMEOUT_MS / 1000}`));
-  assert.ok(readme.includes(`at most ${RATE_LIMIT.maxConcurrent} scans at once and starts at most ${RATE_LIMIT.perWindow} scans in ${RATE_LIMIT.windowMs / 60000} minutes`));
+  assert.ok(readme.includes(`runs one scan at a time and starts at most ${RATE_LIMIT.perWindow} scans in ${RATE_LIMIT.windowMs / 60000} minutes`));
+  assert.equal(RATE_LIMIT.maxConcurrent, 1);
+  assert.ok(readme.includes(`(${RATE_LIMIT_WITH_TOKEN.perWindow} scans in ${RATE_LIMIT_WITH_TOKEN.windowMs / 60000} minutes when the publisher has set a GitHub token)`));
+  assert.ok(readme.includes(`the Standby server starts at most ${RATE_LIMIT.perWindow} an hour`));
   assert.ok(readme.includes(`1 to ${MAX_URLS} public GitHub`));
   assert.ok(readme.includes(`more than ${MAX_SKILL_FOLDERS} skill folders`));
   assert.ok(readme.includes(`At most ${MAX_URLS} URLs per batch run and ${MAX_SKILL_FOLDERS} skill folders per scan`));
