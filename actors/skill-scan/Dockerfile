@@ -12,12 +12,12 @@ FROM apify/actor-node:26-slim@sha256:30e115e472ecd784376efd60cd209de7fc73cf88fda
 USER myuser
 WORKDIR /usr/src/app
 
-# Runtime dependencies first, so source edits keep this layer cached: the Apify SDK, the MCP server
-# and zod, installed exactly as the committed package-lock.json says (versions and integrity hashes,
-# transitive ones too). `npm ci` fails if the lockfile and package.json disagree, and never resolves
-# a newer release at build time: this container carries the caller's Apify token.
-COPY --chown=myuser:myuser actors/skill-scan/package.json actors/skill-scan/package-lock.json actors/skill-scan/
-RUN npm ci --prefix actors/skill-scan --omit=dev --ignore-scripts --no-audit --no-fund
+# Runtime dependencies first, so source edits keep this layer cached. The four direct dependencies are
+# pinned to exact versions in package.json; transitive ones are resolved at build time because no
+# package-lock.json is committed yet (follow-up: commit one and switch back to `npm ci`). Install
+# scripts are off. This container carries the caller's Apify token, so that follow-up matters.
+COPY --chown=myuser:myuser actors/skill-scan/package.json actors/skill-scan/
+RUN npm install --prefix actors/skill-scan --omit=dev --ignore-scripts --no-audit --no-fund
 
 # The engine, with the root package.json that marks it as an ES module, then the Actor.
 COPY --chown=myuser:myuser package.json ./
