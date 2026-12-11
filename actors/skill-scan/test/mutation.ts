@@ -176,6 +176,10 @@ const MUTANTS: Mutant[] = [
   { file: 'src/limiter.ts', find: 'RATE_LIMIT_WITH_TOKEN: RateLimit = { maxConcurrent: 1, perWindow: 60,', replace: 'RATE_LIMIT_WITH_TOKEN: RateLimit = { maxConcurrent: 1, perWindow: 600,', breaks: 'one run takes only a small part of the shared token (ten busy runs fit in its hour)' },
   { file: 'Dockerfile', find: 'RUN npm install --prefix actors/skill-scan --omit=dev --ignore-scripts', replace: 'RUN npm install --prefix actors/skill-scan --omit=dev', breaks: 'install scripts stay off in the image' },
   { file: 'Dockerfile', find: 'RUN npm install --prefix actors/skill-scan --omit=dev --ignore-scripts', replace: 'RUN npm install --prefix actors/skill-scan --ignore-scripts', breaks: 'dev dependencies stay out of the image' },
+  // A result over the size limit keeps the most findings that fit.
+  { file: 'src/scan.ts', find: '    if (size(candidate) <= maxBytes) {', replace: '    if (false) {', breaks: 'a result over the size limit keeps the findings that fit' },
+  { file: 'src/scan.ts', find: '  let high = most - 1;', replace: '  let high = 0;', breaks: 'the search covers every count up to the most findings a skill has' },
+  { file: 'src/scan.ts', find: '      low = mid + 1;', replace: '      low = high + 1;', breaks: 'a count that fits is not the answer until a larger one has been tried' },
 ];
 
 /** The Actor to mutate: this one, or a copy (test/mutation-runner.test.ts). */
