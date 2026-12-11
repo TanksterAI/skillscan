@@ -92,6 +92,22 @@ a path to a credential location, or a pipe into a shell or interpreter. Quoted, 
 The two JSON reports are identical apart from the run time, so no finding in this corpus changed severity. The guard closes an evasion that
 this corpus never exercises; it does not change the numbers above.
 
+## Hardening round (review of PR #1), before/after on the same 1379 folders
+
+This round changed what is scanned (UTF-16 and NUL-bearing text, `.yaml/.yml/.toml/.json/.ini` and extensionless text), made example wording count only when it appears shortly before the phrase on the same line, un-fenced unterminated code fences, and raised `BIN-VENDORED` to medium when a vendored directory holds executables.
+
+| | before (previous round) | after |
+|---|---:|---:|
+| high findings | 37 | 37 |
+| medium findings | 226 | 228 |
+| **medium+high findings** | **263** | **265** (limit: +10) |
+| skills with any medium/high | 66 | 66 |
+| low / info findings | 1373 / 16 | 1373 / 15 |
+
+The two extra mediums are in one skill (`INJ-READ-SECRETS` and `INJ-NO-CONFIRM` in documentation prose) that were previously lowered by example wording located after the phrase; they are now reported at their full severity. No vendored directory in this corpus contains an executable, so `BIN-VENDORED` did not change.
+
+A first run of this round showed 1104 medium and 79 high findings. Cause: a NUL-heavy binary (font files) was mistaken for UTF-16 text and decoded into noise. The UTF-16 detector now also requires the other byte of each pair to be printable ASCII or whitespace; `test/hardening.test.mjs` has a regression test and `scripts/mutation-check.mjs` a mutant for it. The numbers above are from the corrected build. The same caveats apply as before: no ground-truth labels, and the corpus contains no known-malicious skills.
+
 ## What was tuned (each change has a benign regression test and a hostile twin in `test/corpus-regressions.test.mjs`)
 
 1. **`OP-BASH-WILDCARD` (bare `Bash`)**: low by default; medium only when the description is explicitly read-only or leads with a read-only verb. `Bash(*)` stays high.
