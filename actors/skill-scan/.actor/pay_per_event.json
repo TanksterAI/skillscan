@@ -1,0 +1,7 @@
+{
+    "skill-scan": {
+        "eventTitle": "Skill scan",
+        "eventDescription": "One completed scan of one public GitHub skill repository or folder (up to 10 skill folders), with its findings and reports. Invalid URLs, private or missing repositories, repositories over the size limit, rate limits, scans that reach the time limit, every other error, and list_checks are not charged.",
+        "eventPriceUsd": 0.03
+    }
+}

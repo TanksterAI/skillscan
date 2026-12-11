@@ -1,0 +1,24 @@
+{
+    "$schema": "https://apify.com/schemas/v1/input.ide.json",
+    "title": "Skill Scan",
+    "description": "Each URL is a public GitHub repository or folder that holds one or more skills (a SKILL.md). The repository is downloaded from GitHub's public API with no credentials, read as files and never run or installed. A scan that completes is charged one skill-scan event; an invalid URL, a private or missing repository, a repository over the size limit and every other error are free. The results are advisory evidence, not a safety verdict. For agents, use the Standby URL followed by /mcp instead.",
+    "type": "object",
+    "schemaVersion": 1,
+    "properties": {
+        "urls": {
+            "title": "GitHub skill URLs",
+            "type": "array",
+            "description": "Up to 5 public GitHub URLs, each https://github.com/<owner>/<repo> or https://github.com/<owner>/<repo>/tree/<ref>/<folder>. A branch name with a slash cannot be used; give a tag or a commit. A URL that holds more than 10 skill folders is refused for free: point it at one folder. The prefilled URL is one small skill in Anthropic's public skills repository.",
+            "editor": "stringList",
+            "prefill": ["https://github.com/anthropics/skills/tree/main/skills/brand-guidelines"],
+            "minItems": 1,
+            "maxItems": 5,
+            "uniqueItems": true,
+            "items": {
+                "type": "string",
+                "pattern": "^https://github\\.com/\\S+$"
+            }
+        }
+    },
+    "required": ["urls"]
+}

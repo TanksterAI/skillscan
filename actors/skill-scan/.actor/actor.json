@@ -1,0 +1,22 @@
+{
+    "$schema": "https://apify.com/schemas/v1/actor.ide.json",
+    "actorSpecification": 1,
+    "name": "skill-scan",
+    "title": "Skill Scan",
+    "description": "Read-only static scan of a public GitHub skill for AI agents: hidden characters, prompt-injection phrasing, risky scripts, over-broad permissions and provenance. Batch input or an MCP server. Advisory evidence, not a safety verdict.",
+    "version": "0.1",
+    "buildTag": "latest",
+    "usesStandbyMode": true,
+    "webServerMcpPath": "/mcp",
+    "dockerfile": "../Dockerfile",
+    "dockerContextDir": "../../..",
+    "input": "./input_schema.json",
+    "output": "./output_schema.json",
+    "storages": {
+        "dataset": "./dataset_schema.json"
+    },
+    "readme": "./README.md",
+    "minMemoryMbytes": 512,
+    "defaultMemoryMbytes": 1024,
+    "maxMemoryMbytes": 2048
+}
