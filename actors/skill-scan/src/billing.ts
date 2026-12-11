@@ -205,7 +205,9 @@ export class Billing {
    * Runs `work` as one paid `event`: refused (through `refuse`) when the run's budget cannot cover
    * it or cannot be read, charged only when its answer is a success, and returned once the charge
    * is confirmed or, when it was sent and not confirmed, with the charge_unconfirmed notice. When
-   * the caller's `signal` has aborted by the time the work is done, nothing is charged.
+   * the caller's `signal` has aborted by the time the work is done, nothing is charged. Which
+   * cancellations abort it is the transport's doing (see tools.ts): a closed connection always, a
+   * cancel message only on the 2026-07-28 protocol.
    */
   async metered(event: string, work: () => ToolAnswer | Promise<ToolAnswer>, refuse: Refuse, options: { signal?: AbortSignal } = {}): Promise<ToolAnswer> {
     // One synchronous step: read the budget, then reserve.
@@ -234,8 +236,8 @@ export class Billing {
     try {
       const answer = await work();
       if (answer.isError) return answer;
-      // A caller that has gone (its request was cancelled or its connection closed) will not receive
-      // the report, so it is not charged for it.
+      // A caller that has gone (its connection closed, or it cancelled on a protocol where the cancel
+      // reaches this call) will not receive the report, so it is not charged for it.
       if (options.signal?.aborted) return refuse('request_cancelled', 'The request was cancelled before the scan finished, so no charge was sent and nothing was charged.');
       // The meter counts the event as soon as charge() is called: the reservation hands over to it.
       let charging: Promise<ChargeOutcome>;
