@@ -61,3 +61,14 @@ test('frontmatter: quoted values and CRLF', () => {
   assert.equal(fm.data.name, 'quoted: yes');
   assert.equal(fm.data.description, 'it');
 });
+
+test('excerptAround does not cut words in half at either end (B5)', async () => {
+  const { excerptAround } = await import('../src/util.mjs');
+  const line = 'alphabet betamax gammaray '.repeat(20) + 'NEEDLE' + ' deltaforce epsilonic zetaware'.repeat(20);
+  const idx = line.indexOf('NEEDLE');
+  for (let cap = 60; cap < 140; cap += 7) {
+    const out = excerptAround(line, idx, 6, cap).replace(/^\.\.\./, '').replace(/\.\.\.$/, '');
+    for (const w of out.split(' ').filter(Boolean)) assert.ok(['alphabet', 'betamax', 'gammaray', 'NEEDLE', 'deltaforce', 'epsilonic', 'zetaware'].includes(w), `cap ${cap}: "${w}" in "${out}"`);
+    assert.ok(out.includes('NEEDLE'));
+  }
+});

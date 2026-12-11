@@ -34,5 +34,8 @@ export async function runCheck(name, files, options = {}) {
 export function scanTree(files, options = {}) { return scan(tree(files), options); }
 export const ids = (fs) => fs.map((f) => f.id);
 export const find = (fs, id) => fs.filter((f) => f.id === id);
-export const HIDDEN_RE = /[­͏؜ᅟᅠ឴឵᠋-᠏​-‏‪-‮⁠-⁯ㅤ︀-️﻿ﾠ￰-￸]|[\u{1BCA0}-\u{1BCA3}\u{1D173}-\u{1D17A}\u{E0000}-\u{E0FFF}]/u;
+// Built from code points on purpose: committing these characters raw would make this file contain what it is meant to detect.
+const HIDDEN_RANGES = [[0xad], [0x34f], [0x61c], [0x115f, 0x1160], [0x17b4, 0x17b5], [0x180b, 0x180f], [0x200b, 0x200f], [0x202a, 0x202e], [0x2060, 0x206f], [0x3164], [0xfe00, 0xfe0f], [0xfeff], [0xffa0], [0xfff0, 0xfff8],
+  [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a], [0xe0000, 0xe0fff]];
+export const HIDDEN_RE = new RegExp(`[${HIDDEN_RANGES.map(([a, b = a]) => `\\u{${a.toString(16)}}${b === a ? '' : `-\\u{${b.toString(16)}}`}`).join('')}]`, 'u');
 export const SKILL = (fm, body = '# Body\n') => `---\n${fm}\n---\n${body}`;

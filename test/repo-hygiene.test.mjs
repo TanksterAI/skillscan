@@ -43,3 +43,16 @@ for (const [label, re] of FORBIDDEN) {
     assert.deepEqual(hits, []);
   });
 }
+
+// Raw invisible or bidirectional characters must never be committed: GitHub shows a warning banner for them and a scanner
+// run over this repository would flag them. Build such characters from code points (String.fromCodePoint or the \u{...} form).
+const INVISIBLE_RE = /[\p{Default_Ignorable_Code_Point}\u{200E}\u{200F}\u{202A}-\u{202E}\u{2066}-\u{2069}\u{061C}]/u;
+test('no raw invisible, Default_Ignorable or bidirectional character in any committed file', () => {
+  const hits = [];
+  for (const p of files) {
+    const text = readFileSync(p, 'utf8');
+    let i = 0;
+    for (const ch of text) { if (INVISIBLE_RE.test(ch)) { hits.push(`${relative(root, p)}: U+${ch.codePointAt(0).toString(16).toUpperCase()} at char ${i}`); break; } i++; }
+  }
+  assert.deepEqual(hits, []);
+});
