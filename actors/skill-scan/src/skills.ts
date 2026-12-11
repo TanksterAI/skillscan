@@ -15,7 +15,14 @@ const byCodeUnit = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 export interface FoundSkills {
   /** POSIX paths relative to the searched root, `''` for the root itself, in a fixed order. */
   folders: string[];
-  /** The search stopped at its directory or depth cap, so there may be more. */
+  /**
+   * The search was cut short at the directory cap (`maxDirs`) or the depth cap (`maxDepth`): folders
+   * below the cap were not read, so whether a SKILL.md sits there is unknown (absence is not
+   * confirmed). It does not mean skills were missed. The scan treats it as "cannot say the set is
+   * complete" and refuses with the free `too_many_skills` error (nothing is charged) that points at a
+   * /tree/<ref>/<folder> URL, rather than report an incomplete set as complete. Confirming absence
+   * would mean walking below the cap, an unbounded walk of a hostile archive, which the caps prevent.
+   */
   truncated: boolean;
 }
 
