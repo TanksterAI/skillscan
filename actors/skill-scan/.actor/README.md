@@ -10,12 +10,12 @@ Give it up to 5 URLs and get one dataset item per URL, or connect your agent to 
 
 - **Public GitHub repositories only.** The URL must be `https://github.com/<owner>/<repo>` or `https://github.com/<owner>/<repo>/tree/<ref>/<folder>`. Any other host, a user name or port in the URL, an API or file URL, a backslash or a path with `..` is refused before anything is sent.
 - **Only GitHub's own hosts are contacted:** `api.github.com` and `codeload.github.com`. Nothing you type is ever used as a host, and a redirect to any other host is refused.
-- **No credentials.** The Actor sends no token, cookie or `Authorization` header to GitHub, so private repositories cannot be read. It uses GitHub's public tarball API, never `git clone`.
+- **No credentials from you or from a repository.** The Actor sends no cookie and nothing you or a scanned repository supplies, and it reads public repositories only. Its publisher may set an optional GitHub token that has no repository permissions (public data only): it only raises GitHub's request limit, it is sent to `api.github.com` and nowhere else, and it is never logged or put in a result. Private repositories cannot be read either way. It uses GitHub's public tarball API, never `git clone`.
 - **Nothing is run, installed or imported.** The archive is read as files. No script is executed, no package is installed, no process is started.
-- **The archive is unpacked into a temporary directory with strict limits,** and the directory is deleted when the scan ends. An archive with a path that leaves the directory, an absolute path, a hard link, a device file or an unknown entry type is refused. A download over 20 MiB, an archive that expands past 64 MiB, more than 5,000 entries, a file over 32 MiB or a path nested deeper than 30 levels is refused, free.
+- **The archive is unpacked into a temporary directory with strict limits,** and the directory is deleted when the scan ends. An archive with a path that leaves the directory, an absolute path, a hard link, a device file or an unknown entry type is refused. A download over 20 MiB, an archive that expands past 32 MiB, more than 5,000 entries, a file over 16 MiB or a path nested deeper than 30 levels is refused, free.
 - **Symbolic links are not created.** They are listed in the result under `archive.symlinksNotExtracted` and not scanned, and the scan goes on.
 - **A time limit.** A scan stops after 90 seconds, and the scanner itself after 40. A scan stopped by a time limit is free.
-- **A rate limit per run.** A Standby server runs at most 2 scans at once and starts at most 30 scans in 10 minutes. A refused call is free and says when to retry.
+- **A rate limit per run.** A Standby server runs one scan at a time and starts at most 10 scans in 60 minutes, which is what GitHub allows an address without a token (30 scans in 10 minutes when the publisher has set a GitHub token). Scans do not queue: a refused call is free and says when to retry. One scan at a time keeps a repository that is built to use up memory from taking the server down with another scan.
 - **The scanned repository's text is treated as data.** See [The scanned repository's text in a report](#the-scanned-repositorys-text-in-a-report).
 
 ## What it checks
@@ -116,7 +116,7 @@ So 100 scans cost $3 in scan events, plus platform usage.
 
 - At most 5 URLs per batch run and 10 skill folders per scan. A scan stops after 90 seconds. A result is at most 1 MiB.
 - The download (the whole repository, even for a folder URL) is at most 20 MiB.
-- The Actor calls GitHub without credentials, and GitHub allows an address about 60 such requests an hour. A scan makes about 5 (the repository, its owner, two commit pages and the download), so one address can scan about 12 repositories an hour. A scan that hits the limit is free and reports `github_rate_limited`.
+- Without a GitHub token, GitHub allows an address about 60 API requests an hour, and the address is shared with other Apify runs. A scan makes about 5 (the repository, its owner, two commit pages and the download), so one address can scan about 12 repositories an hour, and the Standby server starts at most 10 an hour. With the publisher's token GitHub allows 5,000 requests an hour. A scan that hits GitHub's limit is free and reports `github_rate_limited`.
 - It reads one ref of the repository at one moment. A skill can change after the scan.
 - The checks are automated and heuristic. They judge text and file names, not behaviour, and can be wrong about intent.
 
@@ -126,7 +126,7 @@ So 100 scans cost $3 in scan events, plus platform usage.
 
 **Why was my URL refused?** It is not a `https://github.com/` repository or `/tree/` URL, or it names a file, an issue or another host. The item's `message` says which. Nothing was sent and nothing was charged.
 
-**Why `repo_not_found` for a repository I can open?** It is private. The Actor sends no credentials.
+**Why `repo_not_found` for a repository I can open?** It is private. The Actor reads public repositories only.
 
 **Why `too_many_skills`?** The URL holds more than 10 skill folders. Use `https://github.com/<owner>/<repo>/tree/<ref>/<folder>` for one.
 
