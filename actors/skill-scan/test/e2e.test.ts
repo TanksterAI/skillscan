@@ -256,7 +256,7 @@ test('Standby with a GitHub token: it is sent to GitHub, the limit is the higher
     const client = new Client({ name: 'e2e-agent', version: '1.0.0' });
     await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`)));
     const listed = await callTool(client, 'list_checks');
-    assert.equal(listed.payload.limits.scansPerWindow, '30 in 10 minutes');
+    assert.equal(listed.payload.limits.scansPerWindow, '60 in 60 minutes');
     const scanned = await callTool(client, 'scan_skill', { url: url('good') });
     assert.equal(scanned.payload.status, 'scanned', JSON.stringify(scanned.payload).slice(0, 400));
     const failed = await callTool(client, 'scan_skill', { url: url('missing') });
