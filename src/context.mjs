@@ -2,12 +2,15 @@ import { statSync, readFileSync } from 'node:fs';
 import { collect } from './walk.mjs';
 import { parseFrontmatter } from './frontmatter.mjs';
 import { splitLines } from './util.mjs';
+import { MARKDOWN_EXTS, SCRIPT_EXTS, PROSE_EXTS } from './roles.mjs';
 
-export const MARKDOWN_EXTS = new Set(['.md', '.markdown', '.mdx', '.txt']);
-export const SCRIPT_EXTS = new Set(['.sh', '.bash', '.zsh', '.ksh', '.fish', '.ps1', '.psm1', '.bat', '.cmd', '.py', '.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx', '.rb', '.pl', '.php', '.lua', '.vbs', '.wsf', '.js2']);
+export { MARKDOWN_EXTS, SCRIPT_EXTS };
+
 const MANIFEST_NAMES = new Set(['plugin.json', 'hooks.json', '.mcp.json', 'mcp.json', 'package.json', 'settings.json', 'settings.local.json', 'marketplace.json', 'manifest.json']);
 
 export const isMarkdown = (f) => MARKDOWN_EXTS.has(f.ext);
+/** Text the prompt-injection check reads: markdown and other prose formats, SKILL.md, and extensionless text files (not shebang scripts). */
+export const isProse = (f) => f.text != null && (PROSE_EXTS.has(f.ext) || isSkillFile(f) || (f.ext === '' && !f.text.startsWith('#!')));
 export const isSkillFile = (f) => f.name.toLowerCase() === 'skill.md';
 export function isScript(f) {
   if (f.text == null) return false;
@@ -37,7 +40,7 @@ export function buildContext(root, options = {}) {
     }
     if (isManifest(f)) {
       let json = null; let error = null;
-      try { json = JSON.parse(f.text.replace(/^﻿/, '')); } catch (e) { error = e.message; }
+      try { json = JSON.parse(f.text.replace(/^\u{FEFF}/u, '')); } catch (e) { error = e.message; }
       manifests.push({ file: f.rel, name: f.name, json, error, text: f.text });
     }
   }

@@ -41,8 +41,18 @@ export function escapeText(str, cap = EVIDENCE_CAP) {
  */
 export function excerptAround(line, idx, len, cap = EVIDENCE_CAP) {
   const half = Math.max(10, Math.floor((cap - len) / 2));
-  const start = Math.max(0, idx - half);
-  const end = Math.min(line.length, idx + len + half);
+  let start = Math.max(0, idx - half);
+  let end = Math.min(line.length, idx + len + half);
+  // Do not cut a word in half at either edge of the padding (the match itself is never trimmed).
+  const ws = /\s/;
+  if (start > 0 && !ws.test(line[start - 1]) && !ws.test(line[start])) {
+    let k = start; while (k < idx && !ws.test(line[k])) k++;
+    if (k < idx) start = k + 1;
+  }
+  if (end < line.length && !ws.test(line[end]) && !ws.test(line[end - 1])) {
+    let k = end; const floor = idx + len; while (k > floor && !ws.test(line[k - 1])) k--;
+    if (k > floor) end = k - 1;
+  }
   const raw = line.slice(start, end).trim();
   return (start > 0 ? '...' : '') + escapeText(raw, cap) + (end < line.length ? '...' : '');
 }

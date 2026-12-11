@@ -84,7 +84,7 @@ function parse(items, state) {
  */
 export function parseFrontmatter(text) {
   const state = { dupKeys: [], keyLine: {} };
-  const lines = splitLines(text.replace(/^﻿/, ''));
+  const lines = splitLines(text.replace(/^\u{FEFF}/u, ''));
   if (!lines.length || lines[0].trim() !== '---') return { present: false, data: {}, endLine: 0, error: null, ...state };
   let end = -1;
   for (let i = 1; i < lines.length; i++) if (lines[i].trim() === '---' || lines[i].trim() === '...') { end = i; break; }
