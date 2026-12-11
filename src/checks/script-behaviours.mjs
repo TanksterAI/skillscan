@@ -137,7 +137,7 @@ export function applyRules(line, allow, bare = true) {
 
 const DOC_CAPPED = new Set(['SCR-NET-CALL', 'SCR-CRED-TOKEN-ENV', 'SCR-OBF-EVAL']);
 const AUTH_HEADER_RE = /(?:-H|--header)\s+['"]?\s*(?:proxy-)?(?:authorization|x-[\w-]*(?:key|token|auth)[\w-]*|api-?key|private-token)\s*:[^'"\n]*\$\{?[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL)/i;
-const COMMENT_RE = /^\s*(?:#(?!!)|\/\/|\/\*|\*(?:\s|$)|REM\s|::|<!--)/i;
+const LINE_COMMENT_RE = /^\s*(?:#(?!!)|\/\/|REM\s|::|<!--)/i;
 const FENCE_LANGS = new Set(['', 'sh', 'bash', 'zsh', 'shell', 'console', 'powershell', 'ps1', 'pwsh', 'bat', 'cmd', 'python', 'py', 'js', 'javascript', 'node', 'ts', 'typescript', 'ruby', 'rb']);
 const MAX_LOGICAL = 20000;
 
@@ -181,8 +181,21 @@ export function run(ctx) {
     const local = [];
     const raw = new Map(); // finding -> severity before the documentation cap, so the credential+network combination is not weakened
     const textAt = new Map(lines.map((l) => [l.ln, l.text]));
-    for (const { ln, text } of lines) {
-      if (skipComments && COMMENT_RE.test(text)) continue;
+    let inBlock = false; // inside a /* ... */ comment that started on an earlier line
+    for (const { ln, text: fullText } of lines) {
+      let text = fullText;
+      if (skipComments) {
+        // Only comment text is skipped, never code that shares the line: a call that follows an empty block comment, or code after a closing star-slash, is scanned.
+        if (inBlock) { const e = text.indexOf('*/'); if (e < 0) continue; text = text.slice(e + 2); inBlock = false; }
+        for (;;) {
+          const m = /^\s*\/\*/.exec(text);
+          if (!m) break;
+          const e = text.indexOf('*/', m[0].length);
+          if (e < 0) { inBlock = true; text = ''; break; }
+          text = text.slice(e + 2);
+        }
+        if (text.trim() === '' || LINE_COMMENT_RE.test(text)) continue;
+      }
       if (longLine && text.length > 2000) {
         local.push(makeFinding({ check: id, id: 'SCR-OBF-LONGLINE', severity: 'low', file, line: ln, owasp: 'AST08',
           evidence: excerptAround(text, 0, 60), message: `Very long line (${text.length} chars); minified or obfuscated code is hard to review.`, remediation: FIX_OBF }));
