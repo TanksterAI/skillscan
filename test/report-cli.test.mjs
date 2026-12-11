@@ -37,7 +37,7 @@ test('report shape, disclaimer and finding fields', () => {
   const r = scan(malDir);
   assert.match(r.disclaimer, /advisory evidence, not a safety verdict/i);
   assert.match(r.disclaimer, /absence of findings is not proof of safety/i);
-  assert.match(r.disclaimer, /eight scanners/i);
+  assert.doesNotMatch(r.disclaimer, /eight|study/i);
   assert.equal(r.tool.name, 'skillscan');
   assert.ok(Array.isArray(r.skipped));
   assert.ok(r.limits.maxFiles > 0);
@@ -54,7 +54,7 @@ test('report shape, disclaimer and finding fields', () => {
 test('JSON output never contains raw invisible characters or ESC', () => {
   const s = JSON.stringify(scan(malDir));
   assert.ok(!HIDDEN_RE.test(s));
-  assert.ok(!/[\u0000-\u0008\u000b-\u001f]/.test(s));
+  assert.ok(!/[\u{0}-\u{8}\u{b}-\u{1f}]/u.test(s));
 });
 test('scan is deterministic', () => {
   assert.equal(JSON.stringify(scan(malDir)), JSON.stringify(scan(malDir)));
@@ -147,7 +147,7 @@ test('finalizeFindings scrubs raw invisible/control characters even if a check f
   const [f] = finalizeFindings([raw]);
   const s = JSON.stringify(f);
   assert.ok(!HIDDEN_RE.test(s));
-  assert.ok(!/[\u0000-\u0008\u000b-\u001f]/.test(s));
+  assert.ok(!/[\u{0}-\u{8}\u{b}-\u{1f}]/u.test(s));
   assert.ok(f.evidence.includes('\\u{1B}') && f.evidence.includes('\\u{200B}'));
 });
 test('finalizeFindings de-duplicates identical findings', async () => {
