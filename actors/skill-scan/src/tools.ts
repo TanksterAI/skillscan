@@ -97,7 +97,12 @@ export function createActorServer(billing: Billing, scanFn: ScanFn, gate: () => 
     async ({ url }, ctx) => {
       const refused = gate();
       if (refused) return toolResult(refusal(refused.error, refused.message));
-      // Aborted when the caller cancels the call or its connection closes: the report has nowhere to go.
+      // Aborted when the connection closes, and, on the 2026-07-28 protocol, when the caller cancels the
+      // call: the report has nowhere to go. NOT aborted by a cancel on the 2025 protocol: that arrives as
+      // a separate notification in a separate request, and this server keeps no state between requests,
+      // so the scan runs to the end and is charged (its report is in the original response). Where the
+      // signal does fire, the charge is skipped but the scan still runs to its end. A test pins both
+      // (cancel.test.ts) and the README says so.
       const signal = ctx.mcpReq.signal;
       // A URL that is not a public GitHub URL is refused without a request to anyone, so it does not
       // take a scan's slot or a place in the window.

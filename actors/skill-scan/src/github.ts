@@ -284,10 +284,18 @@ export interface RepoMeta {
   fork: boolean;
 }
 
-/** The public facts of a repository. A missing or private one is `repo_not_found`. */
+/**
+ * The public facts of a repository. A missing one is `repo_not_found` (GitHub's 404). So is any
+ * repository GitHub flags `private: true`, or whose `visibility`, when it is given, is not "public".
+ * That holds whatever the credential could read, so a publisher's token with more access than the
+ * docs ask for still cannot get a private repository scanned (or charged for).
+ */
 export async function fetchRepo(client: GithubClient, owner: string, repo: string): Promise<RepoMeta> {
   const { body } = await getJson(client, `/repos/${owner}/${repo}`, 'repo');
   if (!isRecord(body)) throw new GithubError('github_error', 'GitHub sent an answer in a shape this Actor does not read, so nothing was charged.');
+  if (body.private === true || (body.visibility !== undefined && body.visibility !== 'public')) {
+    throw new GithubError('repo_not_found', 'The repository was not found or is not public, so nothing was charged. Only public repositories are scanned.');
+  }
   const branch = typeof body.default_branch === 'string' && /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(body.default_branch) && !body.default_branch.includes('..') && body.default_branch.length <= 200 ? body.default_branch : undefined;
   const type = isRecord(body.owner) && typeof body.owner.type === 'string' && OWNER_TYPES.has(body.owner.type) ? (body.owner.type as 'User' | 'Organization') : 'unknown';
   return {
