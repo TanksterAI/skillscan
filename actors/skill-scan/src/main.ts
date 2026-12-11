@@ -15,6 +15,7 @@ import { runBatch } from './batch.ts';
 import { testEndpoints } from './github.ts';
 import { MCP_PATH } from './http.ts';
 import { skillScan, type ScanEnv } from './scan.ts';
+import { describeToken, readGithubToken } from './token.ts';
 import { createPlatform, createStandby } from './standby.ts';
 
 // In Standby the SDK's API client is set to fail fast (see API_CLIENT_OPTIONS): a charge must never
@@ -27,7 +28,12 @@ const warn = (message: string, data?: Record<string, unknown>) => log.warning(me
 // The test GitHub is honoured only off the platform (see testEndpoints), for this repository's tests.
 const endpoints = testEndpoints({ isAtHome: actor.isAtHome(), env: process.env });
 if (endpoints) warn(`Test mode: GitHub is ${endpoints.origin}. This is for the repository's tests only and is never on when the Actor runs on Apify.`);
-const scanEnv: ScanEnv = { tmpRoot: tmpdir(), ...(endpoints ? { endpoints } : {}) };
+// The optional read-only GitHub token, from the Actor's secret environment variable: it raises
+// GitHub's request limit and is sent to api.github.com only. Only whether there is one is logged.
+const github = readGithubToken(process.env);
+if (github.problem) warn(github.problem);
+log.info(`Scanning with ${describeToken(github.token)}.`);
+const scanEnv: ScanEnv = { tmpRoot: tmpdir(), githubToken: github.token, ...(endpoints ? { endpoints } : {}) };
 
 if (actor.config.get('metaOrigin') !== 'STANDBY') {
   const platform = createPlatform(actor, warn);

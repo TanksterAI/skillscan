@@ -16,7 +16,7 @@
         "dataset": "./dataset_schema.json"
     },
     "readme": "./README.md",
-    "minMemoryMbytes": 512,
+    "minMemoryMbytes": 1024,
     "defaultMemoryMbytes": 1024,
     "maxMemoryMbytes": 2048
 }

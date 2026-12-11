@@ -5,7 +5,7 @@
 import type { RequestListener } from 'node:http';
 import { apifyMeter, Billing, paidToolGate, type ChargingActor, type GateRefusal, type Log, type PricingInfo } from './billing.ts';
 import { createRequestListener } from './http.ts';
-import { createLimiter, type Limiter } from './limiter.ts';
+import { createLimiter, rateLimitFor, type Limiter } from './limiter.ts';
 import { skillScan, type ScanEnv } from './scan.ts';
 import { createActorServer, type ScanFn } from './tools.ts';
 
@@ -53,8 +53,9 @@ export interface Standby {
 export function createStandby(options: { actor: PlatformActor; log: Log; scanEnv: ScanEnv; scan?: ScanFn; limiter?: Limiter }): Standby {
   const platform = createPlatform(options.actor, options.log);
   const scan: ScanFn = options.scan ?? ((url) => skillScan(url, options.scanEnv));
-  // One limiter for the run: every request's server shares it.
-  const limiter = options.limiter ?? createLimiter();
+  // One limiter for the run: every request's server shares it. Its limit fits GitHub's allowance for
+  // the access the run has: about ten scans an hour without a token, more with one.
+  const limiter = options.limiter ?? createLimiter(rateLimitFor(options.scanEnv.githubToken !== undefined));
   const listener = createRequestListener((caller) => createActorServer(platform.billing, scan, () => platform.gate(caller), limiter));
   return { listener, alerted: platform.alerted };
 }

@@ -33,6 +33,8 @@ export interface ScanEnv {
   tmpRoot: string;
   limits?: ArchiveLimits;
   maxSkillFolders?: number;
+  /** The publisher's read-only GitHub token (token.ts); sent to the API host only, never put in a result. */
+  githubToken?: string | undefined;
 }
 
 type Obj = Record<string, any>;
@@ -108,7 +110,7 @@ export async function skillScan(rawUrl: unknown, env: ScanEnv): Promise<ToolAnsw
   if (!parsed.ok) return fail(rawUrl, parsed.error, parsed.message);
 
   const now = env.now ?? Date.now;
-  const client: GithubClient = { endpoints: env.endpoints ?? PRODUCTION, fetch: env.fetch ?? fetch, deadline: now() + (env.deadlineMs ?? SCAN_DEADLINE_MS), now };
+  const client: GithubClient = { endpoints: env.endpoints ?? PRODUCTION, fetch: env.fetch ?? fetch, deadline: now() + (env.deadlineMs ?? SCAN_DEADLINE_MS), now, token: env.githubToken };
   const limits = env.limits ?? ARCHIVE_LIMITS;
   const maxFolders = env.maxSkillFolders ?? MAX_SKILL_FOLDERS;
   const engine: EngineRunner = env.engine ?? ((dirs, options, timeoutMs) => runEngine(dirs, options, timeoutMs));
