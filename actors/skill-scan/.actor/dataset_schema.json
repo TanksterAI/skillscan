@@ -1,0 +1,26 @@
+{
+    "actorSpecification": 1,
+    "views": {
+        "overview": {
+            "title": "Overview",
+            "description": "One row per URL. Open an item for the findings and the full reports.",
+            "transformation": {
+                "fields": ["url", "status", "summary.text", "summary.highestSeverity", "summary.skillFolders", "event", "error", "message", "charged"]
+            },
+            "display": {
+                "component": "table",
+                "properties": {
+                    "url": { "label": "URL", "format": "link" },
+                    "status": { "label": "Status", "format": "text" },
+                    "summary.text": { "label": "Summary", "format": "text" },
+                    "summary.highestSeverity": { "label": "Highest severity", "format": "text" },
+                    "summary.skillFolders": { "label": "Skill folders", "format": "number" },
+                    "event": { "label": "Billed as", "format": "text" },
+                    "error": { "label": "Error", "format": "text" },
+                    "message": { "label": "Why", "format": "text" },
+                    "charged": { "label": "Charged (free items)", "format": "boolean" }
+                }
+            }
+        }
+    }
+}
