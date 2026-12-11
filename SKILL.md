@@ -1,13 +1,13 @@
 ---
 name: skill-security-scanner
 description: Runs a local, offline scan of a Claude Code skill or plugin folder and explains the findings in plain language. Reports hidden characters, bundled binaries, prompt-injection phrasing, risky script behaviour, over-broad tool permissions and lookalike names. Advisory evidence only, never a safety verdict.
-allowed-tools: Read, Glob, Bash(node bin/skillscan.mjs:*)
+allowed-tools: Read
 ---
 
 # Skill security scanner
 
 Use this skill when the user wants a second opinion on a skill or plugin folder before installing or running it.
-It wraps `bin/skillscan.mjs`, a zero-dependency Node tool that reads files and never uses the network.
+It wraps `bin/skillscan.mjs` in this skill's own directory, a zero-dependency Node tool that reads files and never uses the network.
 
 ## Ground rules
 
@@ -19,9 +19,10 @@ It wraps `bin/skillscan.mjs`, a zero-dependency Node tool that reads files and n
 ## Steps
 
 1. Confirm the folder to scan. If the user did not give a path, ask.
-2. Run the scanner from this skill's folder and request JSON:
-   `node bin/skillscan.mjs <folder> --json`
-   Add `--allow-host <host>` for hosts the user says are expected, and `--provenance <file>` only if they gave you a metadata file.
+2. Run the scanner by the absolute path of this skill's own directory, never a path relative to the current directory, and request JSON:
+   `node <path of this skill>/bin/skillscan.mjs <folder> --json`
+   Never run it from inside the scanned folder or the current directory. Never pass `--out` (it writes a file) or `--force`. Add `--allow-host <host>` for hosts the user says are expected, and `--provenance <file>` only if they gave you a metadata file.
+   This skill pre-approves no shell access. The command needs the user's normal permission prompt: show them the exact command and let them approve it.
 3. Parse the JSON. Read `summary.counts`, `skipped`, `checks` and `findings`.
 4. Explain, in this order:
    - Coverage first: files examined, anything in `skipped`, and any finding with id `SCAN-INCOMPLETE`, `SCAN-SKIPPED-LARGE` or `SCAN-CHECK-ERROR`. Say plainly that skipped material was not examined.

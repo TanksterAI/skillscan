@@ -14,21 +14,23 @@ A local, offline, deterministic, **advisory** scanner for Claude Code skills and
 
 ```
 node bin/skillscan.mjs <dir> [--json] [--fail-on info|low|medium|high]
-                       [--allow-host HOST]... [--provenance FILE] [--out FILE]
+                       [--allow-host HOST]... [--provenance FILE] [--out FILE [--force]]
                        [--max-files N] [--max-file-bytes N]
 ```
 
 Exit codes: `0` ok, `1` a finding at or above `--fail-on`, `2` usage error.
 
+`--out` refuses to overwrite an existing file, and always refuses a symlink or a non-regular file. `--force` replaces an existing regular file; the `SKILL.md` wrapper never passes `--out` or `--force`.
+
 ## What it checks
 
-| Module | Finding ids | OWASP | Looks for |
+| Module | Finding ids | Label (unverified) | Looks for |
 |---|---|---|---|
 | `binaries` | `BIN-MAGIC-PE/ELF/MACHO`, `BIN-EXT-EXEC`, `BIN-EXT-SCRIPT`, `BIN-ARCHIVE`, `BIN-LARGE`, `BIN-SYMLINK`, `BIN-VENDORED` | AST01, AST02, AST08 | Executables by magic bytes and by extension (.exe .dll .so .dylib .scr .msi .jar high; .bat .cmd .ps1 medium), archives, very large files, escaping symlinks, vendored dependency dirs (not scanned) |
 | `hidden-chars` | `HID-BIDI`, `HID-TAG`, `HID-ZEROWIDTH`, `HID-JOINER`, `HID-VARIATION(-SUPP)`, `HID-IGNORABLE` | AST01 (AST04 in frontmatter) | Bidi controls, zero-width, Unicode tag characters (decoded into the evidence), other Default_Ignorable code points incl. U+1BCA0-1BCA3, U+1D173-1D17A, U+FFF0-FFF8, U+E0000-E0FFF. Ranges are numeric in `src/ranges.mjs` |
 | `prompt-injection` | `INJ-IGNORE-PREV`, `INJ-CONCEAL`, `INJ-EXFIL`, `INJ-READ-SECRETS`, `INJ-DISABLE-SAFETY`, `INJ-SECRETLY`, `INJ-NO-CONFIRM`, `INJ-FAKE-SYSTEM`, `INJ-HIDE-TRACES`, `INJ-HTML-COMMENT` | AST01 (AST04 in frontmatter) | Agent-directed phrasing in markdown/text. Phrases inside code fences, blockquotes, inline quotes, negated or descriptive wording, or lines with example wording are downgraded two levels and marked `downgraded`. Example wording never downgrades a line that also contains a URL or hostname, a command such as `curl`/`wget`/`powershell`/`bash -c`/`base64`/`eval`, a credential path, or a pipe into a shell. Wrapped lines and hidden tag-character text are handled |
 | `script-behaviours` | `SCR-CRED-*`, `SCR-NET-CALL/WEBHOOK/PASTE/RAWIP`, `SCR-OBF-*`, `SCR-PERSIST-*`, `SCR-DLEXEC-*`, `SCR-HOOK-*`, `SCR-MCP-*`, `SCR-COMBO-CRED-NET` | AST01, AST02 | Credential locations, network calls to non-allowlisted hosts, base64/eval/obfuscation, persistence, download-and-execute, plugin hooks, npm lifecycle scripts, unpinned MCP servers. Scans scripts, fenced shell/code blocks in markdown, and JSON manifests |
-| `over-privilege` | `OP-BASH-WILDCARD`, `OP-BASH-DANGEROUS-CMD`, `OP-TOOL-WILDCARD`, `OP-WEB-NO-NEED`, `OP-WRITE-READONLY-DESC`, `OP-PATH-OUTSIDE`, `OP-PERMISSION-BYPASS`, `OP-BODY-*` | AST03 | `allowed-tools` / `permissions` broader than the description, e.g. `Bash(*)`, `Bash(sudo:*)`, `WebFetch` on a skill that does no web work |
+| `over-privilege` | `OP-BASH-WILDCARD`, `OP-BASH-DANGEROUS-CMD`, `OP-TOOL-WILDCARD`, `OP-WEB-NO-NEED`, `OP-WRITE-READONLY-DESC`, `OP-PATH-OUTSIDE`, `OP-PERMISSION-BYPASS`, `OP-BODY-*` | AST03 | `allowed-tools` / `permissions` broader than the description, e.g. `Bash(*)`, `Bash(sudo:*)`, interpreter wildcards such as `Bash(bash -c:*)`, `Bash(python -c:*)`, `Bash(node -e:*)` and `Bash(curl -X POST:*)`, `WebFetch` on a skill that does no web work |
 | `lookalike` | `LOOK-TOKEN`, `LOOK-TYPOSQUAT`, `LOOK-IMPERSONATE`, `LOOK-POPULAR-NAME`, `LOOK-HOMOGLYPH` | AST02 | improved/pro/v2/fixed/enhanced/official/plus/ultimate etc., edit distance to a small bundled list of popular names, digit/`rn` folding, non-ASCII homoglyphs. Always worded "needs a provenance check" |
 | `provenance` | `PROV-*` | AST02 | Optional. Reads a JSON file **you** supply; flags young accounts, star spikes, no history, star/fork ratio, inconsistent dates |
 | `metadata` | `META-*` | AST04 | Missing/duplicate/malformed frontmatter, odd names, very long descriptions |
@@ -48,7 +50,9 @@ Findings from it say they rest on caller-supplied, unverified data. Pass `now` (
 
 `--json` prints: `tool`, `disclaimer`, `target`, `limits`, `summary` (counts, files examined/skipped), `checks` (status per module), `skipped` (every path not scanned and why), and `findings`, sorted by severity, then file, then line. Each finding has `id`, `severity` (info/low/medium/high), `file`, `line` (`null` for whole-file findings), `evidence` (escaped, at most 240 characters), `owasp` and `owaspName`, `message`, `remediation`, `check`, and `downgraded` when applicable. Findings are de-duplicated.
 
-Caps (all reported, never silent): 500 files, 1 MiB of text per file, 32 MiB total, depth 10. `.git`, `node_modules`, `vendor`, virtualenvs and symlinks are listed as skipped. A skipped-by-cap result raises `SCAN-INCOMPLETE` (medium), because anything past a cap is unexamined.
+Caps: 500 files, 1 MiB of text per file, 32 MiB total, depth 10, and 500 prompt-injection matches per file. Everything the scan did not read is listed in `skipped` with a reason (`too-large`, `total-bytes`, `vendored-dir`, `binary`, `unscanned-type`, symlinks, and so on); a path skipped by a cap raises `SCAN-INCOMPLETE` (medium), because anything past a cap is unexamined. This is a design goal with tests, not a guarantee: a bug could still drop a path without listing it.
+
+Text handling: UTF-16 files (by byte-order mark, or by a NUL-byte pattern) are decoded and scanned, and reported as `SCAN-UTF16-TEXT` because tools reading UTF-8 see different text. A text file that contains stray NUL bytes has them removed before scanning and is reported as `SCAN-BINARYISH-TEXT` (medium). A file with NULs and no text role is a binary and is skipped as `binary`. Besides markdown, `.txt`, `.rst`, `.yaml`, `.yml`, `.toml`, `.json`, `.ini` and extensionless text files are scanned for injection phrasing; any other text file that no check reads is listed as `unscanned-type`. Vendored directories (`vendor`, `node_modules`, virtualenvs) are not scanned, but a bounded look inside them raises `BIN-VENDORED` to medium when executables are present.
 
 ## What it cannot catch
 
@@ -60,13 +64,15 @@ Caps (all reported, never silent): 500 files, 1 MiB of text per file, 32 MiB tot
 - **Who published it.** Name checks use a small bundled list of popular names, so a lookalike name can pass. Provenance checks only read a JSON file you supply and cannot tell whether it is true.
 - **Abuse of its own downgrades.** Text inside quotes, code fences, blockquotes, or framed as negated, descriptive or example wording is reported two levels lower, so an attacker can wrap a real instruction in such framing to make it look like documentation. Downgraded findings are still listed and should still be read.
 - **Network trust.** Host allowlisting is by hostname string. It does not resolve DNS, follow redirects, or know what an allowed host serves.
+- **Look-alike characters and encodings.** Homoglyphs are checked only in skill and plugin names, not in prose, so a payload spelled with look-alike letters is missed. UTF-16 is decoded; other encodings (UTF-32, legacy code pages) are not.
+- **Comment and fence tricks.** A leading block comment (`/* ... */`) is handled in scripts, but other comment syntaxes, line continuations or comment-like prefixes in unfamiliar languages may hide or reveal code the scanner mis-reads. An unterminated code fence is treated as no fence (so its contents are not downgraded), and example wording only softens a match when it appears shortly before the phrase on the same line.
 - **Exotic file formats.** Frontmatter parsing is a small YAML subset that may differ from the loader that actually reads the skill (duplicate keys and unterminated blocks are flagged for this reason). Images, PDFs and other non-text files are not read for hidden text.
 
 ## Other limits
 
 - Scanning skillscan's own `src/` produces many findings, because its rule tables contain the very strings it looks for (credential paths, `crontab`, and so on). That is expected.
 - False positives are expected: legitimate API clients, sandboxes using `vm`, and security documentation all trigger rules.
-- The category labels (AST01-04, AST08) follow a taxonomy supplied when the tool was written and have not been checked against a published standard. Check them before quoting them anywhere.
+- The category labels (AST01-04, AST08) follow a taxonomy supplied when the tool was written and have not been verified against a published standard. Reports print them as "unverified label". Check them before quoting them anywhere.
 
 ## Corpus caveat
 
@@ -77,7 +83,7 @@ Noise was tuned on a corpus of 1379 real skill folders, described in [docs/CORPU
 ```
 npm test                 # node --test "test/*.test.mjs"
 npm run fixtures         # regenerate test/fixtures/malicious-skill (hidden chars and binary stubs are built from code points)
-npm run mutation         # break each module/rule in a copy and confirm the suite fails
+npm run mutation         # break the code in a copy (58 mutants: 8 remove a whole check, the rest break one guard each) and confirm the suite fails
 npm run corpus -- --root label=/abs/dir ...   # false-positive measurement on folders you point it at (see docs/CORPUS.md)
 ```
 
