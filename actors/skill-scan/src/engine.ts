@@ -1,7 +1,13 @@
 // The skillscan engine, run in a worker thread with a time limit and a memory limit.
 import { Worker } from 'node:worker_threads';
 
-export const WORKER_MEMORY_MB = 512;
+/**
+ * The scanner thread's heap cap. A scan also holds the download and its expansion (at most 20 and
+ * 32 MiB, see archive.ts) and the process has the SDK and the MCP server in it. With this cap a
+ * hostile input at every limit measured about 465 MB for the whole process, in a container of at
+ * least 1024 MB (actor.json), and only one scan runs at a time (limiter.ts).
+ */
+export const WORKER_MEMORY_MB = 192;
 
 export interface EngineOptions {
   /** Repository facts, in the scanner's provenance format. */

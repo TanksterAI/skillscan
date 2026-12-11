@@ -36,9 +36,9 @@ export interface ArchiveLimits {
 
 export const ARCHIVE_LIMITS: ArchiveLimits = {
   maxCompressedBytes: 20 * 1024 * 1024,
-  maxExpandedBytes: 64 * 1024 * 1024,
+  maxExpandedBytes: 32 * 1024 * 1024,
   maxEntries: 5000,
-  maxFileBytes: 32 * 1024 * 1024,
+  maxFileBytes: 16 * 1024 * 1024,
   maxDepth: 30,
   maxPathBytes: 1024,
   maxComponentBytes: 255,
