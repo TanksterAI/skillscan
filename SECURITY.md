@@ -4,11 +4,16 @@ skillscan is an advisory scanner, not a security guarantee. It reads untrusted f
 
 ## Reporting a vulnerability
 
-Please do not open a public issue. Open a private security advisory on this repository instead: go to the repository's **Security** tab, choose **Advisories**, then **Report a vulnerability**.
+Private vulnerability reporting may not be enabled on this repository, so the first step does not depend on it:
 
-Private vulnerability reporting must be enabled on the repository (Settings, Code security, Private vulnerability reporting) when it is made public, otherwise the button above does not exist; the maintainers are responsible for turning it on before publication.
+1. Open a GitHub issue titled **Security: please contact me**, without any details: no description of the problem, no input, no proof of concept. Say only that you have a security report.
+2. A maintainer will reply on the issue and arrange a private channel. Send the details there, not in the issue.
 
-Include the skillscan version (`node bin/skillscan.mjs --version`), your Node version, and a minimal input folder or file that reproduces the problem.
+If the repository's **Security** tab shows **Report a vulnerability**, you may use that instead (Security, Advisories, Report a vulnerability). It is the secondary route, because it exists only when a maintainer has turned on private vulnerability reporting (Settings, Code security, Private vulnerability reporting). Maintainers should enable it before the repository is made public.
+
+Please do not post details of a vulnerability in a public issue or pull request.
+
+Include the skillscan version (`node bin/skillscan.mjs --version`), your Node version, and a minimal input folder or file that reproduces the problem, once a private channel exists.
 
 ## What to expect
 

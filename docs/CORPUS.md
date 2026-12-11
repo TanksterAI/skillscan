@@ -31,13 +31,13 @@ node scripts/corpus.mjs --root label=/abs/dir [--root ...] --out report.json --l
 
 ## Result
 
-Counts are findings of **medium or high** severity over the whole corpus (low/info are not shown). "skills" = number of distinct skills with at least one.
+Counts are findings of **medium or high** severity over the whole corpus (info is not shown). "skills" = number of distinct skills with at least one. The "after tuning" column is the current build (after the third review round); the intermediate numbers (263 after the first tuning pass, then 265) are in the round sections below. The per-rule table that follows was taken at the first tuning pass and is not re-cut.
 
 | | before tuning | after tuning |
 |---|---:|---:|
 | high findings | 175 | 37 |
-| medium findings | 726 | 226 |
-| **medium+high findings** | **901** | **263** |
+| medium findings | 726 | 228 |
+| **medium+high findings** | **901** | **265** |
 | **skills with any medium/high** | **208 (15.1%)** | **66 (4.8%)** |
 | low findings | 1689 | 1373 |
 
