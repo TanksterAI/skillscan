@@ -9,9 +9,10 @@ import { CHECKS } from '../../../src/index.mjs';
 import { DISCLAIMER } from '../../../src/report.mjs';
 import { SKILL_SCAN, type Billing, type GateRefusal, type ToolAnswer } from './billing.ts';
 import { ARCHIVE_LIMITS } from './archive.ts';
+import { parseGithubUrl } from './github.ts';
 import { MAX_SKILL_FOLDERS } from './skills.ts';
 import { ENGINE_TIMEOUT_MS, MAX_RESULT_BYTES, SCAN_DEADLINE_MS } from './scan.ts';
-import { RATE_LIMIT, type Limiter } from './limiter.ts';
+import { RATE_LIMIT, type Limiter, type RateLimit } from './limiter.ts';
 import { SCANNED_TEXT_NOTE } from './untrusted.ts';
 
 /** Tools charged one `skill-scan` per completed scan. */
@@ -39,7 +40,7 @@ function toolResult(answer: ToolAnswer) {
 export const SCAN_DESCRIPTION =
   'Scan one public GitHub skill repository, or one folder of it, with a read-only static scanner, and return a summary and the full JSON report: findings with the file, line, evidence, a fix and an unverified category label. ' +
   'The URL must be https://github.com/<owner>/<repo> or https://github.com/<owner>/<repo>/tree/<ref>/<folder>; no other host is contacted. ' +
-  `The repository is downloaded as an archive from GitHub's public API with no credentials, read as files and never run, installed or imported. Up to ${MAX_SKILL_FOLDERS} skill folders (each with a SKILL.md) are scanned in one call, and the repository's public facts (account age, repository age, stars, forks, commit count) are added from GitHub's public API. ` +
+  `The repository is downloaded as an archive from GitHub's public API with no credential from you or from the repository, read as files and never run, installed or imported. Up to ${MAX_SKILL_FOLDERS} skill folders (each with a SKILL.md) are scanned in one call, and the repository's public facts (account age, repository age, stars, forks, commit count) are added from GitHub's public API. ` +
   `A scan stops after ${SCAN_DEADLINE_MS / 1000} seconds. Results are advisory evidence, not a safety verdict: a report with no findings says nothing about whether a skill can be trusted. ` +
   'Charged one skill-scan event when a scan completes; an invalid URL, a private or missing repository, a repository over the size limit, a rate limit and any error are free. If Apify cannot confirm a charge it was sent, the report is still returned, with a charge_unconfirmed notice; billedEvents lists only confirmed charges. ' +
   SCANNED_TEXT_NOTE;
@@ -74,7 +75,7 @@ const CHECKS_OUTPUT = z.looseObject({
 
 export const OUTPUT_SCHEMAS = { scan_skill: SCAN_OUTPUT, list_checks: CHECKS_OUTPUT } as const;
 
-const noLimiter: Limiter = { tryAcquire: () => ({ ok: true, release: () => {} }), active: () => 0 };
+const noLimiter: Limiter = { limit: RATE_LIMIT, tryAcquire: () => ({ ok: true, release: () => {} }), active: () => 0 };
 
 /** A fresh MCP server (one per HTTP request). `gate` is the platform's fail-closed check for this request. */
 export function createActorServer(billing: Billing, scanFn: ScanFn, gate: () => GateRefusal | undefined = () => undefined, limiter: Limiter = noLimiter): McpServer {
@@ -90,18 +91,25 @@ export function createActorServer(billing: Billing, scanFn: ScanFn, gate: () => 
         url: z.string().min(1).max(2048).describe('A public GitHub repository or folder: https://github.com/<owner>/<repo> or https://github.com/<owner>/<repo>/tree/<ref>/<folder>. A branch name with a slash cannot be used; give a tag or a commit.'),
       },
       outputSchema: OUTPUT_SCHEMAS.scan_skill,
-      annotations: { title: 'Scan a public GitHub skill', readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+      // Not read-only: a completed scan is charged, and a client that auto-approves read-only tools must not approve it.
+      annotations: { title: 'Scan a public GitHub skill', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     },
-    async ({ url }) => {
+    async ({ url }, ctx) => {
       const refused = gate();
       if (refused) return toolResult(refusal(refused.error, refused.message));
+      // Aborted when the caller cancels the call or its connection closes: the report has nowhere to go.
+      const signal = ctx.mcpReq.signal;
+      // A URL that is not a public GitHub URL is refused without a request to anyone, so it does not
+      // take a scan's slot or a place in the window.
+      if (!parseGithubUrl(url).ok) return toolResult(await billing.metered(SKILL_SCAN, () => scanFn(url), refusal, { signal }));
       const slot = limiter.tryAcquire();
       if (!slot.ok) {
-        const why = slot.reason === 'concurrency' ? `This server is already running ${RATE_LIMIT.maxConcurrent} scans.` : `This server has started ${RATE_LIMIT.perWindow} scans in the last ${RATE_LIMIT.windowMs / 60000} minutes.`;
+        const { limit } = limiter;
+        const why = slot.reason === 'concurrency' ? `This server is already running ${limit.maxConcurrent === 1 ? 'a scan' : `${limit.maxConcurrent} scans`}.` : `This server has started ${limit.perWindow} scans in the last ${windowText(limit.windowMs)}.`;
         return toolResult({ isError: true, payload: { ...refusal('rate_limited', `${why} Try again in ${slot.retryAfterSeconds} seconds. Nothing was charged.`).payload, retryAfterSeconds: slot.retryAfterSeconds } });
       }
       try {
-        return toolResult(await billing.metered(SKILL_SCAN, () => scanFn(url), refusal));
+        return toolResult(await billing.metered(SKILL_SCAN, () => scanFn(url), refusal, { signal }));
       } finally {
         slot.release();
       }
@@ -117,14 +125,16 @@ export function createActorServer(billing: Billing, scanFn: ScanFn, gate: () => 
       outputSchema: OUTPUT_SCHEMAS.list_checks,
       annotations: { title: 'List the skill checks', readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
-    async () => toolResult({ isError: false, payload: listChecks() }),
+    async () => toolResult({ isError: false, payload: listChecks(limiter.limit) }),
   );
 
   return server;
 }
 
-/** list_checks's answer. */
-export function listChecks(): Record<string, unknown> {
+const windowText = (ms: number): string => `${ms / 60000} minutes`;
+
+/** list_checks's answer. `limit` is the rate limit this server enforces. */
+export function listChecks(limit: RateLimit = RATE_LIMIT): Record<string, unknown> {
   const checks = CHECKS.map((c) => ({ id: String(c.id), name: String(c.name) }));
   return {
     count: checks.length,
@@ -139,8 +149,8 @@ export function listChecks(): Record<string, unknown> {
       scanSeconds: SCAN_DEADLINE_MS / 1000,
       scannerSeconds: ENGINE_TIMEOUT_MS / 1000,
       resultBytes: MAX_RESULT_BYTES,
-      concurrentScans: RATE_LIMIT.maxConcurrent,
-      scansPerWindow: `${RATE_LIMIT.perWindow} in ${RATE_LIMIT.windowMs / 60000} minutes`,
+      concurrentScans: limit.maxConcurrent,
+      scansPerWindow: `${limit.perWindow} in ${windowText(limit.windowMs)}`,
     },
     notScanned: 'Files outside skill folders (for example a plugin-level hooks file) and symbolic links are not scanned. Nothing is run, installed or imported.',
     pricing: `One ${SKILL_SCAN} event per completed scan. list_checks, invalid URLs, private or missing repositories, repositories over the size limit, rate limits and every other error are free.`,

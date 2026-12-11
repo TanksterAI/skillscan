@@ -204,9 +204,10 @@ export class Billing {
   /**
    * Runs `work` as one paid `event`: refused (through `refuse`) when the run's budget cannot cover
    * it or cannot be read, charged only when its answer is a success, and returned once the charge
-   * is confirmed or, when it was sent and not confirmed, with the charge_unconfirmed notice.
+   * is confirmed or, when it was sent and not confirmed, with the charge_unconfirmed notice. When
+   * the caller's `signal` has aborted by the time the work is done, nothing is charged.
    */
-  async metered(event: string, work: () => ToolAnswer | Promise<ToolAnswer>, refuse: Refuse): Promise<ToolAnswer> {
+  async metered(event: string, work: () => ToolAnswer | Promise<ToolAnswer>, refuse: Refuse, options: { signal?: AbortSignal } = {}): Promise<ToolAnswer> {
     // One synchronous step: read the budget, then reserve.
     const busy = this.inFlight(event);
     const available = this.meter.remaining(event) - busy;
@@ -233,6 +234,9 @@ export class Billing {
     try {
       const answer = await work();
       if (answer.isError) return answer;
+      // A caller that has gone (its request was cancelled or its connection closed) will not receive
+      // the report, so it is not charged for it.
+      if (options.signal?.aborted) return refuse('request_cancelled', 'The request was cancelled before the scan finished, so no charge was sent and nothing was charged.');
       // The meter counts the event as soon as charge() is called: the reservation hands over to it.
       let charging: Promise<ChargeOutcome>;
       try {

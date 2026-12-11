@@ -31,6 +31,8 @@ export const SCANNED_TEXT_NOTE =
  * Characters a reader cannot see or that reorder what they see: C0 and C1 controls other than tab,
  * line feed and carriage return; soft hyphen; combining grapheme joiner; Arabic letter mark; Hangul
  * and Khmer fillers; Mongolian variation selectors; zero-width spaces, joiners and direction marks;
+ * the line and paragraph separators (which some readers treat as line breaks, and which GitHub URLs
+ * are already refused for);
  * bidirectional embeddings, overrides and isolates; invisible operators; variation selectors;
  * byte-order mark; interlinear annotation and object replacement controls; Unicode tag characters
  * (which can spell out a hidden message) and the supplementary variation selectors. Every code point
@@ -39,7 +41,7 @@ export const SCANNED_TEXT_NOTE =
  */
 const INVISIBLE: ReadonlyArray<readonly [number, number]> = [
   [0x0000, 0x0008], [0x000b, 0x000c], [0x000e, 0x001f], [0x007f, 0x009f], [0x00ad, 0x00ad], [0x034f, 0x034f],
-  [0x061c, 0x061c], [0x115f, 0x1160], [0x17b4, 0x17b5], [0x180b, 0x180f], [0x200b, 0x200f], [0x202a, 0x202e],
+  [0x061c, 0x061c], [0x115f, 0x1160], [0x17b4, 0x17b5], [0x180b, 0x180f], [0x200b, 0x200f], [0x2028, 0x2029], [0x202a, 0x202e],
   [0x1bca0, 0x1bca3], [0x1d173, 0x1d17a], [0x2060, 0x206f], [0x3164, 0x3164], [0xfe00, 0xfe0f], [0xfeff, 0xfeff],
   [0xffa0, 0xffa0], [0xfff0, 0xfff8], [0xfff9, 0xfffc], [0xe0000, 0xe007f], [0xe0080, 0xe00ff], [0xe0100, 0xe01ef],
   [0xe01f0, 0xe0fff],
