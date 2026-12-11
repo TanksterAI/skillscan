@@ -79,13 +79,32 @@ const MUTANTS = [
   { name: 'script-behaviours: continuation test re-run on the joined text (quadratic, N3)', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace('? contIndex(piece) : -1;', '? (/[\\\\`]\\s*$/.test(parts.join("") + piece) ? contIndex(piece) : -1) : -1;') },
   { name: 'over-privilege: wrapper commands not looked through (N4)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace('const parts = stripWrappers(', 'const parts = ((x) => x)(') },
   { name: 'over-privilege: timeout duration not skipped (N4)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace('/^\\d+(?:\\.\\d+)?[smhd]?$/.test(t)', 'false') },
-  { name: 'over-privilege: env VAR=value words not skipped (N4)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace('/^[A-Za-z_]\\w*=/.test(t)', 'false') },
+  { name: 'over-privilege: VAR=value words not skipped (N4)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace('/^[A-Za-z_]\\w*=/.test(p[a])', 'false') },
   { name: 'over-privilege: wrapper option values not skipped (N4)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace('i += takesValue.has(t) ? 2 : 1;', 'i += 1;') },
-  { name: 'script-behaviours: a long line is scanned in its first window only (N5)', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace('off === 0 || off < text.length - OVERLAP', 'off === 0') },
+  { name: 'script-behaviours: a long line is scanned in its first window only (N5)', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace('off === 0 || off < src.length - OVERLAP', 'off === 0') },
   { name: 'script-behaviours: no overlap between windows (N5)', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace('off += CHUNK - OVERLAP', 'off += CHUNK') },
   { name: 'script-behaviours: hits inside the overlap reported twice (N5)', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace('if (off > 0 && h.idx + h.len <= OVERLAP) continue;', '') },
-  { name: 'script-behaviours: per-file scan budget ignored (N5)', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace('if (budget <= 0) { exhausted = true; break; }', '') },
-  { name: 'script-behaviours: whole-scan budget not shared between files (N5)', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace('shared.left -= startBudget - budget;', '') }
+  { name: 'script-behaviours: per-file scan budget ignored (N5)', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace('if (budget <= 0) { exhausted = true; return; }', '') },
+  { name: 'script-behaviours: whole-scan budget not shared between files (N5)', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace('shared.left -= startBudget - budget;', '') },
+  // Round 4 (third review): S-A to S-D.
+  { name: 'script-behaviours: no collapsed second pass over a long line (S-A)', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace('if (collapsed.length < text.length) windows(collapsed, true);', '') },
+  { name: 'script-behaviours: repeated-character runs not collapsed in the second pass (S-A)', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace(".replace(/(.)\\1{7,}/gs, '$1')", '') },
+  { name: 'script-behaviours: whitespace runs not collapsed in the second pass (S-A)', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace(".replace(/\\s{2,}/g, ' ')", '') },
+  { name: 'script-behaviours: second pass repeats findings the first pass made (S-A)', file: 'src/checks/script-behaviours.mjs', apply: (s) => s.replace('if (second && seenOnLine.has(h.rule.id)) continue;', '') },
+  { name: 'over-privilege: leading VAR=value prefix not skipped on any command (S-B)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace('if (a) { p = p.slice(a); continue; }', '') },
+  { name: 'over-privilege: flock lock-file positional not skipped (S-B)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace("if (pos > 0 && !t.startsWith('-')) { pos--; i++; continue; }", '') },
+  { name: 'over-privilege: flock option values not skipped (S-B)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace("['flock', new Set(['-w', '-E', '--timeout', '--conflict-exit-code'])]", "['flock', new Set()]") },
+  { name: 'over-privilege: doas not a wrapper (S-B)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace("['doas', new Set(['-u', '-C'])],", '') },
+  { name: 'over-privilege: setsid not a wrapper (S-B)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace("['setsid', new Set()],", '') },
+  { name: 'over-privilege: busybox not a wrapper (S-B)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace("['busybox', new Set()],", '') },
+  { name: 'over-privilege: stdbuf not a wrapper (S-B)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace("['stdbuf', new Set(['-i', '-o', '-e', '--input', '--output', '--error'])],", '') },
+  { name: 'over-privilege: stdbuf option values not skipped (S-B)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace("['stdbuf', new Set(['-i', '-o', '-e', '--input', '--output', '--error'])]", "['stdbuf', new Set()]") },
+  { name: 'over-privilege: ionice not a wrapper (S-B)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace(/\['ionice', new Set\(\[[^\]]*\]\)\],/, '') },
+  { name: 'over-privilege: ionice option values not skipped (S-B)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace(/\['ionice', new Set\(\[[^\]]*\]\)\]/, "['ionice', new Set()]") },
+  { name: 'docs: CORPUS first table back to the old 263 (S-C)', file: 'docs/CORPUS.md', apply: (s) => s.replace('| **medium+high findings** | **901** | **265** |', '| **medium+high findings** | **901** | **263** |') },
+  { name: 'docs: SECURITY.md loses the issue-based first contact (S-D)', file: 'SECURITY.md', apply: (s) => s.replace('Security: please contact me', 'Security report') },
+  { name: 'docs: README no longer says the wrapper list is closed (S-B)', file: 'README.md', apply: (s) => s.replace('the wrapper list is closed', 'the wrapper list is long') },
+  { name: 'docs: README claims long lines are never cut again (S-A)', file: 'README.md', apply: (s) => s.replace('wider than the overlap, for example', 'wider than the overlap (never cut), for example') }
 ];
 
 const node = process.execPath;
