@@ -1,0 +1,18 @@
+{
+  "name": "skillscan",
+  "version": "0.1.0",
+  "description": "Local, offline, deterministic advisory scanner for Claude Code skills and plugins. Not a safety verdict.",
+  "type": "module",
+  "private": true,
+  "license": "MIT",
+  "bin": { "skillscan": "bin/skillscan.mjs" },
+  "engines": { "node": ">=22.6" },
+  "scripts": {
+    "test": "node --test \"test/*.test.mjs\"",
+    "fixtures": "node test/fixtures/build-malicious.mjs",
+    "mutation": "node scripts/mutation-check.mjs",
+    "example-report": "node scripts/example-report.mjs",
+    "corpus": "node scripts/corpus.mjs"
+  },
+  "dependencies": {}
+}
