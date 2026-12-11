@@ -203,7 +203,7 @@ test('extractTarball: gzip and tar together, with the compressed size on the sum
 });
 
 test('the default limits are the documented ones', () => {
-  assert.deepEqual(ARCHIVE_LIMITS, { maxCompressedBytes: 20 * 1024 * 1024, maxExpandedBytes: 64 * 1024 * 1024, maxEntries: 5000, maxFileBytes: 32 * 1024 * 1024, maxDepth: 30, maxPathBytes: 1024, maxComponentBytes: 255, maxSymlinksListed: 50 });
+  assert.deepEqual(ARCHIVE_LIMITS, { maxCompressedBytes: 20 * 1024 * 1024, maxExpandedBytes: 32 * 1024 * 1024, maxEntries: 5000, maxFileBytes: 16 * 1024 * 1024, maxDepth: 30, maxPathBytes: 1024, maxComponentBytes: 255, maxSymlinksListed: 50 });
 });
 
 test('a drive-letter wrapper directory is refused too, even when nothing else in the archive is wrong', () => {

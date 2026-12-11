@@ -16,6 +16,7 @@ test('every code point Unicode lists as default-ignorable or bidi control, and e
     if (property.test(cp(n)) && !isInvisible(n)) missed.push(n.toString(16));
   }
   assert.deepEqual(missed, []);
+  for (const n of [0x2028, 0x2029]) assert.equal(isInvisible(n), true, `U+${n.toString(16)} (a line or paragraph separator) is shown as an escape`);
   for (const n of [9, 10, 13, 32, 65, 0xe9, 0x4e2d, 0x1f600]) assert.equal(isInvisible(n), false, String(n));
 });
 
