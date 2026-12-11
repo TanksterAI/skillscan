@@ -150,8 +150,8 @@ test('the Standby server shares one limit across requests: a second scan at once
   }
 });
 
-test('the limit that is enforced and listed fits the GitHub access: ten scans an hour without a token, thirty in ten minutes with one', async () => {
-  for (const [githubToken, expected] of [[undefined, '10 in 60 minutes'], ['ghp_' + 'a'.repeat(36), '30 in 10 minutes']] as const) {
+test('the limit that is enforced and listed fits the GitHub access: ten scans an hour without a token, sixty an hour with one', async () => {
+  for (const [githubToken, expected] of [[undefined, '10 in 60 minutes'], ['ghp_' + 'a'.repeat(36), '60 in 60 minutes']] as const) {
     const { actor } = fakeActor({ [SKILL_SCAN]: 0.03 });
     const standby = createStandby({ actor, log: () => {}, scanEnv: { tmpRoot: '/unused', githubToken }, scan: async () => SCANNED });
     const server = createServer(standby.listener);

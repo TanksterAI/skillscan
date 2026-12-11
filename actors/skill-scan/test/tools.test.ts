@@ -158,10 +158,10 @@ test('SERVER_VERSION is the package version', () => {
 
 test('list_checks states the limit this server enforces: one scan at a time, and the count that fits GitHub', async () => {
   assert.deepEqual([listChecks().limits as Record<string, unknown>].map((l) => [l.concurrentScans, l.scansPerWindow]), [[1, '10 in 60 minutes']]);
-  assert.equal((listChecks(RATE_LIMIT_WITH_TOKEN).limits as Record<string, unknown>).scansPerWindow, '30 in 10 minutes');
+  assert.equal((listChecks(RATE_LIMIT_WITH_TOKEN).limits as Record<string, unknown>).scansPerWindow, '60 in 60 minutes');
   const client = await connect(setup(async () => SCANNED, { limiter: createLimiter(RATE_LIMIT_WITH_TOKEN) }).factory);
   const listed = await call(client, 'list_checks');
-  assert.equal(listed.payload.limits.scansPerWindow, '30 in 10 minutes', 'the answer follows the limiter, not a constant');
+  assert.equal(listed.payload.limits.scansPerWindow, '60 in 60 minutes', 'the answer follows the limiter, not a constant');
   assert.equal(RATE_LIMIT.maxConcurrent, 1);
   await client.close();
 });
