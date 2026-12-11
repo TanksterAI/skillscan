@@ -28,20 +28,31 @@ const WRAPPERS = new Map([
   ['command', new Set()],
   ['exec', new Set(['-a'])],
   ['xargs', new Set(['-n', '-I', '-P', '-d', '-L', '-s', '-E', '-a', '--max-args', '--max-procs', '--delimiter'])],
-  ['nice', new Set(['-n', '--adjustment'])]
+  ['nice', new Set(['-n', '--adjustment'])],
+  ['doas', new Set(['-u', '-C'])],
+  ['setsid', new Set()],
+  ['busybox', new Set()],
+  ['stdbuf', new Set(['-i', '-o', '-e', '--input', '--output', '--error'])],
+  ['ionice', new Set(['-c', '-n', '-p', '-P', '-u', '--class', '--classdata', '--pid', '--pgid', '--uid'])],
+  ['flock', new Set(['-w', '-E', '--timeout', '--conflict-exit-code'])]
 ]);
+/** Wrappers that take positional words before the command (flock FILE cmd). */
+const POSITIONAL = new Map([['flock', 1]]);
 /** Remove leading wrapper commands (and their options, VAR=value words and a timeout duration) from the words of a pattern. */
 export function stripWrappers(parts) {
   let p = parts;
   for (let guard = 0; guard < 16 && p.length >= 2; guard++) {
+    // Leading VAR=value words ("FOO=1 bash") are an environment prefix on any command.
+    let a = 0; while (a < p.length - 1 && /^[A-Za-z_]\w*=/.test(p[a])) a++;
+    if (a) { p = p.slice(a); continue; }
     const w = p[0].replace(/^.*\//, '');
     const takesValue = WRAPPERS.get(w);
     if (!takesValue) break;
-    let i = 1; let duration = w !== 'timeout';
+    let i = 1; let duration = w !== 'timeout'; let pos = POSITIONAL.get(w) ?? 0;
     while (i < p.length) {
       const t = p[i];
-      if (w === 'env' && /^[A-Za-z_]\w*=/.test(t)) { i++; continue; }
       if (t.length > 1 && t.startsWith('-')) { i += takesValue.has(t) ? 2 : 1; continue; }
+      if (pos > 0 && !t.startsWith('-')) { pos--; i++; continue; }
       if (!duration && /^\d+(?:\.\d+)?[smhd]?$/.test(t)) { duration = true; i++; continue; }
       break;
     }
@@ -92,7 +103,7 @@ function evaluate(tokens, { file, line, purpose, lead = '', owasp = 'AST03' }) {
       else if (/^(?:\*+|:\*+|\*:\*+)$/.test(arg) || arg === '') add({ id: 'OP-BASH-WILDCARD', severity: 'high', evidence: show(t), message: 'Shell access with a catch-all pattern: any command can run without a prompt.' });
       else {
         // Only a bare "command:*" / "command *" is a wildcard grant; "node bin/tool.mjs:*" is pinned to one script.
-        // Wrapper commands (sudo, env, nohup, time, timeout, command, exec, xargs, nice) are looked through.
+        // Wrapper commands (the closed list in WRAPPERS, plus a leading VAR=value word) are looked through.
         const parts = stripWrappers(arg.split(/[\s:]+/).filter(Boolean));
         const cmd = (parts[0] ?? '').replace(/^.*\//, '');
         // The pattern is a wildcard when it ends in "*" and nothing between the command and the "*" pins it to something specific: only

@@ -220,22 +220,34 @@ export function run(ctx) {
           evidence: excerptAround(text, 0, 60), message: `Very long line (${text.length} chars); minified or obfuscated code is hard to review.`, remediation: FIX_OBF }));
       }
       // A long logical line is scanned in overlapping windows, never cut. A hit that lies wholly inside the overlap was already seen by the previous window.
-      for (let off = 0; off === 0 || off < text.length - OVERLAP; off += CHUNK - OVERLAP) {
-        if (budget <= 0) { exhausted = true; break; }
-        const piece = off === 0 && text.length <= CHUNK ? text : text.slice(off, off + CHUNK);
-        budget -= piece.length;
-        for (const h of applyRules(piece, allow, bare)) {
-          if (off > 0 && h.idx + h.len <= OVERLAP) continue;
-          // Code shown in a markdown fence is documentation for the agent, not a program that runs by itself: an API
-          // example that reads its own key or calls a third-party host is normal there. These three rules are reported
-          // at low in docs; scripts are unchanged, and the combination rule below still sees the original severity.
-          const capped = doc && DOC_CAPPED.has(h.rule.id) ? 'low' : h.severity;
-          const f = makeFinding({ check: id, id: h.rule.id, severity: capped, file, line: ln, owasp: h.rule.owasp,
-            evidence: excerptAround(piece, h.idx, h.len), message: h.rule.msg, remediation: h.rule.fix });
-          raw.set(f, h.severity);
-          local.push(f);
-          textAt.set(f.line, piece);
+      const seenOnLine = new Set();
+      const windows = (src, second) => {
+        for (let off = 0; off === 0 || off < src.length - OVERLAP; off += CHUNK - OVERLAP) {
+          if (budget <= 0) { exhausted = true; return; }
+          const piece = off === 0 && src.length <= CHUNK ? src : src.slice(off, off + CHUNK);
+          budget -= piece.length;
+          for (const h of applyRules(piece, allow, bare)) {
+            if (off > 0 && h.idx + h.len <= OVERLAP) continue;
+            if (second && seenOnLine.has(h.rule.id)) continue; // the collapsed pass only adds what the plain pass could not see
+            seenOnLine.add(h.rule.id);
+            // Code shown in a markdown fence is documentation for the agent, not a program that runs by itself: an API
+            // example that reads its own key or calls a third-party host is normal there. These three rules are reported
+            // at low in docs; scripts are unchanged, and the combination rule below still sees the original severity.
+            const capped = doc && DOC_CAPPED.has(h.rule.id) ? 'low' : h.severity;
+            const f = makeFinding({ check: id, id: h.rule.id, severity: capped, file, line: ln, owasp: h.rule.owasp,
+              evidence: excerptAround(piece, h.idx, h.len), message: h.rule.msg, remediation: h.rule.fix });
+            raw.set(f, h.severity);
+            local.push(f);
+            textAt.set(f.line, piece);
+          }
         }
+      };
+      windows(text, false);
+      // A match wider than the overlap (padding between "curl" and "| sh") can straddle two windows. On a line longer than one window,
+      // scan once more with runs of whitespace and of one repeated character collapsed, which brings such padding under the overlap.
+      if (!exhausted && text.length > CHUNK) {
+        const collapsed = text.replace(/(.)\1{7,}/gs, '$1').replace(/\s{2,}/g, ' ');
+        if (collapsed.length < text.length) windows(collapsed, true);
       }
       if (exhausted) break;
     }
