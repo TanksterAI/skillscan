@@ -43,14 +43,18 @@ which is why the minimum is 1024. An independent review measured 1.1 GB for two 
 
 Without a token GitHub allows about 60 API requests an hour per address, and Apify's addresses are
 shared. A scan makes about 5, so the Standby server allows 10 scans an hour and real users will meet
-`github_rate_limited` often. With a token the allowance is 5,000 requests an hour and the server allows
-30 scans in 10 minutes.
+`github_rate_limited` often. With a token the allowance is 5,000 requests an hour, shared by every
+run of the Actor (runs are separate containers and cannot see each other's use), and each run allows
+60 scans in 60 minutes, about 300 requests, so about sixteen busy runs use the whole token and the
+rest get a free `github_rate_limited`. If that ceiling matters, use a lower figure in `limiter.ts` or
+one token per group of users later.
 
 1. Create a **fine-grained personal access token** on a GitHub account the publisher controls:
    **Repository access: Public repositories (read-only)**, and **no permissions** added. (A classic
    token with no scopes also works.) Give it an expiry and diarise the renewal. It must not have any
-   repository permission: it exists only to raise the rate limit, and the Actor is documented as
-   unable to read private repositories.
+   repository permission: it exists only to raise the rate limit. The Actor also refuses any
+   repository that GitHub flags as private (or whose visibility is not public), so an over-scoped
+   token still cannot get a private repository scanned or charged.
 2. In the Actor's **Source, Environment variables**, add `GITHUB_TOKEN` with the token as the value
    and **tick "Secret"**, so Apify encrypts it and hides it.
 3. Rebuild. At start the Actor logs only "Scanning with a GitHub token." or "Scanning with no GitHub
@@ -68,8 +72,19 @@ been tested only against a stand-in.
 
 ## 6. Updating the dependencies or the base image
 
-- Dependencies are installed with `npm ci` from `package-lock.json`, so builds never resolve a newer
-  release. To change one: edit `package.json`, run `npm install --package-lock-only`, review the
-  lockfile diff, run the tests, commit both.
+- **Known gap: no `package-lock.json` is committed yet.** The image runs `npm install --omit=dev
+  --ignore-scripts`. The four direct dependencies are pinned to exact versions in `package.json`, but
+  their transitive dependencies (about 190 packages, almost all from `apify`) are resolved when the
+  image is built, so a rebuild can pick up newer ones. The container carries the caller's Apify token,
+  so this is a real exposure and the next thing to close. The lockfile was generated and checked in the
+  build sandbox (`npm install --package-lock-only --ignore-scripts`, from a `package.json` that listed only the
+  four runtime dependencies), and `npm ci --omit=dev` installed from it, but at about 85 KB it could not be
+  pushed through the connector used for this branch, so it is left as a follow-up for a checkout
+  with git access: generate it, commit it, change the Dockerfile to `npm ci --prefix actors/skill-scan
+  --omit=dev --ignore-scripts`, copy `actors/skill-scan/package-lock.json` before that line, and
+  move the dev tooling out of `package.json` (`npm ci` refuses a lockfile that lacks the
+  `devDependencies` listed in `package.json`). `test/definition.test.ts` follows whichever state the
+  folder is in: with a lockfile it requires `npm ci` and the copy, without one it requires exact
+  pins and this note.
 - The base image is pinned by tag and digest in the Dockerfile. To move it, look up the new tag's
   digest (Docker Hub, or `mirror.gcr.io`), change both, and run the tests.
