@@ -8,10 +8,13 @@
 // over https, with no credentials in the URL. A Link header is read for a page number and nothing
 // else.
 //
-// What is sent: GET, with a User-Agent that names the Actor. No Authorization header, no cookie, no
-// token, ever: the Actor reads public data only. GitHub allows 60 unauthenticated API requests an
-// hour per address, so a scan uses at most five (the repository, its owner, two commit lists and
-// the tarball) and a rate-limit answer is its own named error.
+// What is sent: GET, with a User-Agent that names the Actor. No cookie, ever, and no credential from
+// a caller or a repository. The one credential is the publisher's optional read-only GitHub token
+// (token.ts), sent as an Authorization header only on a request to the API host itself, never on a
+// redirect to the download host and never to a host the caller named; the Actor reads public data
+// only. GitHub allows 60 unauthenticated API requests an hour per address (5,000 with a token), so
+// a scan uses at most five (the repository, its owner, two commit lists and the tarball) and a
+// rate-limit answer is its own named error.
 //
 // Everything GitHub answers is checked, not trusted: numbers must be non-negative integers, dates
 // must be ISO dates, the owner type and the default branch must match a short list or a pattern.
@@ -148,6 +151,8 @@ export interface GithubClient {
   /** Epoch milliseconds after which nothing more is sent or read. */
   deadline: number;
   now: () => number;
+  /** The publisher's read-only token (token.ts), if there is one. Sent only to the API origin. */
+  token?: string | undefined;
 }
 
 const timeLimit = () => new GithubError('time_limit', 'The scan reached its time limit while waiting for GitHub, so nothing was charged.');
@@ -176,7 +181,7 @@ async function get(client: GithubClient, first: URL, accept: string, identity = 
         method: 'GET',
         redirect: 'manual',
         signal,
-        headers: { 'user-agent': USER_AGENT, accept, 'x-github-api-version': '2022-11-28', ...(identity ? { 'accept-encoding': 'identity' } : {}) },
+        headers: { 'user-agent': USER_AGENT, accept, 'x-github-api-version': '2022-11-28', ...(identity ? { 'accept-encoding': 'identity' } : {}), ...(client.token !== undefined && url.origin === new URL(client.endpoints.origin).origin ? { authorization: `Bearer ${client.token}` } : {}) },
       });
     } catch (error) {
       if (signal.aborted) throw timeLimit();
@@ -206,13 +211,13 @@ function statusError(response: Response, what: 'repo' | 'ref' | 'user'): GithubE
   if (status === 429 || (status === 403 && (remaining === '0' || response.headers.get('retry-after') !== null))) {
     const reset = Number(response.headers.get('x-ratelimit-reset'));
     const when = Number.isFinite(reset) && reset > 0 ? ` GitHub says the limit resets at ${new Date(reset * 1000).toISOString()}.` : '';
-    return new GithubError('github_rate_limited', `GitHub's limit for unauthenticated requests is used up, so this scan was not run and nothing was charged.${when} Try again later.`);
+    return new GithubError('github_rate_limited', `GitHub's request limit is used up, so this scan was not run and nothing was charged.${when} Try again later.`);
   }
   if (status === 404) {
     if (what === 'ref') return new GithubError('ref_not_found', 'That branch, tag or commit was not found in the repository, so nothing was charged.');
     return new GithubError('repo_not_found', 'The repository was not found or is not public, so nothing was charged. Only public repositories are scanned.');
   }
-  if (status === 403 || status === 451) return new GithubError('repo_unavailable', 'GitHub does not serve this repository (it may be blocked or disabled), so nothing was charged.');
+  if (status === 403 || status === 451) return new GithubError('repo_unavailable', `GitHub refused this request (status ${status}), so nothing was charged. The repository may be blocked or disabled, or GitHub may be limiting requests for a while: try again later.`, status);
   return new GithubError('github_error', `GitHub answered with status ${status}, so nothing was charged. Try again later.`, status);
 }
 
