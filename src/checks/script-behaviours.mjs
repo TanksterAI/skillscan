@@ -140,11 +140,12 @@ export function applyRules(line, allow, bare = true) {
 /** applyRules for text of any length: a long string (a manifest command, a hook) is scanned in the same overlapping windows as script lines, so work grows linearly. */
 export function applyRulesBounded(text, allow, bare = true) {
   if (text.length <= CHUNK) return applyRules(text, allow, bare);
-  const out = []; const seen = new Set();
+  const out = []; const seen = new Set(); const perRule = new Map();
   for (let off = 0; off < text.length - OVERLAP; off += CHUNK - OVERLAP) {
     for (const h of applyRules(text.slice(off, off + CHUNK), allow, bare)) {
       if (off > 0 && h.idx + h.len <= OVERLAP) continue;
       const k = h.rule.id + h.severity + h.rule.msg; if (seen.has(k)) continue; seen.add(k);
+      perRule.set(h.rule.id, (perRule.get(h.rule.id) ?? 0) + 1); if (perRule.get(h.rule.id) > 3) continue; // at most three distinct hits per rule, so a huge text cannot flood the report
       out.push({ ...h, idx: h.idx + off });
     }
   }
