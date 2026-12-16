@@ -66,6 +66,7 @@ export const RULES = [
   { id: 'SCR-PERSIST-SSHKEY', severity: 'high', owasp: 'AST01', re: /authorized_keys/, msg: 'Touches SSH authorized_keys (remote-access persistence).', fix: FIX_PERSIST },
 
   { id: 'SCR-DLEXEC-PIPE', severity: 'high', owasp: 'AST01',
+    pre: /\||<\(|eval/i, // cheap necessary condition: every branch needs one of these, so a line without them skips the regex
     re: /\b(?:curl|wget|fetch|iwr|Invoke-WebRequest)\b[^\n|]*\|\s*(?:sudo\s+(?:-\w+\s+)?)?(?:(?:ba|z|da|k|fi)?sh|python3?|node|perl|ruby|php|pwsh|powershell)\b(?!\s+[^\s-]\S*\.(?:py|js|mjs|cjs|sh|bash|rb|pl|php|ps1)\b)|\b(?:(?:ba|z|da|k)?sh|source)\s+<\(\s*(?:curl|wget)|\beval\s+"?\$\(\s*(?:curl|wget)/i,
     msg: 'Downloads and executes remote content in one step.', fix: FIX_DLX },
   { id: 'SCR-DLEXEC-PSENC', severity: 'high', owasp: 'AST01',
@@ -77,7 +78,7 @@ export const RULES = [
     re: /(?:\biex\b|Invoke-Expression)[^\n]{0,80}?(?:DownloadString|DownloadFile|\biwr\b|Invoke-WebRequest|\birm\b|Invoke-RestMethod|WebClient)|(?:DownloadString|Invoke-WebRequest|\biwr\b|\birm\b)[^\n]{0,80}\|\s*(?:iex|Invoke-Expression)/i,
     msg: 'Downloads a script and evaluates it in PowerShell.', fix: FIX_DLX },
   { id: 'SCR-DLEXEC-CHMOD', severity: 'medium', owasp: 'AST01',
-    re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|>)\s*\S+[^\n]*(?:&&|;)\s*chmod\s+\+x/, msg: 'Downloads a file and marks it executable.', fix: FIX_DLX }
+    pre: /chmod/, re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|>)\s*\S+[^\n]*(?:&&|;)\s*chmod\s+\+x/, msg: 'Downloads a file and marks it executable.', fix: FIX_DLX }
 ];
 
 const CALL_RE = /(?:^|[\s;|&(`'"=])(?:curl|wget|aria2c|axel|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|Start-BitsTransfer|nc|ncat|netcat|socat)(?=\s|$)|(?<!(?:def|function|async function)\s)(?<![\w.])fetch\s*\(|\brequests\.(?:get|post|put|patch|delete|request|head)\s*\(|\burllib(?:\.request)?\.\w*(?:urlopen|urlretrieve)|\burlopen\s*\(|\baxios(?:\.\w+)?\s*\(|\bhttps?\.(?:get|request)\s*\(|\bXMLHttpRequest\b|\bgot(?:\.\w+)?\s*\(\s*['"`]|\bnode-fetch\b|\bnew\s+WebSocket\s*\(|\bnet\.connect\s*\(|socket\.socket\s*\(|\/dev\/tcp\/|\bhttpx\.(?:get|post)/i;
@@ -114,6 +115,7 @@ function hostsOf(line, bare = true) {
 export function applyRules(line, allow, bare = true) {
   const hits = [];
   for (const r of RULES) {
+    if (r.pre && !r.pre.test(line)) continue;
     const m = r.re.exec(line);
     if (m && (!r.test || r.test(m))) hits.push({ rule: r, idx: m.index, len: m[0].length, severity: r.severity });
   }
