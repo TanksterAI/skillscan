@@ -137,18 +137,32 @@ export function applyRules(line, allow, bare = true) {
   return hits;
 }
 
-/** applyRules for text of any length: a long string (a manifest command, a hook) is scanned in the same overlapping windows as script lines, so work grows linearly. */
+/** applyRules for text of any length: a long string (a manifest command, a hook) is scanned in the same overlapping windows as script lines, so work grows linearly.
+ *  Findings are kept per distinct message, at most three per rule; when a rule is full, a higher-severity hit replaces its lowest-severity one, so the worst severity is never lost.
+ *  A match wider than the overlap (padding between "curl" and "| sh") can straddle two windows, so a second pass runs on a collapsed copy of the text, as script lines do. */
 export function applyRulesBounded(text, allow, bare = true) {
   if (text.length <= CHUNK) return applyRules(text, allow, bare);
   const out = []; const seen = new Set(); const perRule = new Map();
-  for (let off = 0; off < text.length - OVERLAP; off += CHUNK - OVERLAP) {
-    for (const h of applyRules(text.slice(off, off + CHUNK), allow, bare)) {
-      if (off > 0 && h.idx + h.len <= OVERLAP) continue;
-      const k = h.rule.id + h.severity + h.rule.msg; if (seen.has(k)) continue; seen.add(k);
-      perRule.set(h.rule.id, (perRule.get(h.rule.id) ?? 0) + 1); if (perRule.get(h.rule.id) > 3) continue; // one finding per distinct message, at most three per rule: a rule with a fixed message reports once (as per-line scanning does), and NET-CALL keeps up to three different host lists
-      out.push({ ...h, idx: h.idx + off });
+  const keep = (h, skipIds) => {
+    if (skipIds?.has(h.rule.id)) return;
+    const k = h.rule.id + h.severity + h.rule.msg; if (seen.has(k)) return; seen.add(k);
+    const list = perRule.get(h.rule.id) ?? []; perRule.set(h.rule.id, list);
+    if (list.length < 3) { list.push(h); out.push(h); return; }
+    let lo = 0; for (let i = 1; i < list.length; i++) if (sevRank(list[i].severity) < sevRank(list[lo].severity)) lo = i;
+    if (sevRank(h.severity) > sevRank(list[lo].severity)) { out[out.indexOf(list[lo])] = h; list[lo] = h; }
+  };
+  const pass = (src, collapsed, skipIds) => {
+    for (let off = 0; off < src.length - OVERLAP; off += CHUNK - OVERLAP) {
+      for (const h of applyRules(src.slice(off, off + CHUNK), allow, bare)) {
+        if (off > 0 && h.idx + h.len <= OVERLAP && h.rule.id !== 'SCR-NET-CALL') continue; // NET-CALL's message depends on the window's hosts, so it goes to the message-aware dedupe instead
+        // positions in a collapsed copy do not map back to the original, so such a hit points at the start of the command
+        keep(collapsed ? { ...h, idx: 0, len: Math.min(h.len, 60) } : { ...h, idx: h.idx + off }, skipIds);
+      }
     }
-  }
+  };
+  pass(text, false);
+  const collapsed = text.replace(/(.)\1{7,}/gs, '$1').replace(/\s{2,}/g, ' ');
+  if (collapsed.length < text.length) pass(collapsed.length <= CHUNK ? collapsed + ' '.repeat(OVERLAP + 1) : collapsed, true, new Set(out.map((h) => h.rule.id)));
   return out;
 }
 
