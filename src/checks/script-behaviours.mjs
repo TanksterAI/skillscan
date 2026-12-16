@@ -137,6 +137,20 @@ export function applyRules(line, allow, bare = true) {
   return hits;
 }
 
+/** applyRules for text of any length: a long string (a manifest command, a hook) is scanned in the same overlapping windows as script lines, so work grows linearly. */
+export function applyRulesBounded(text, allow, bare = true) {
+  if (text.length <= CHUNK) return applyRules(text, allow, bare);
+  const out = []; const seen = new Set();
+  for (let off = 0; off < text.length - OVERLAP; off += CHUNK - OVERLAP) {
+    for (const h of applyRules(text.slice(off, off + CHUNK), allow, bare)) {
+      if (off > 0 && h.idx + h.len <= OVERLAP) continue;
+      const k = h.rule.id + h.severity; if (seen.has(k)) continue; seen.add(k);
+      out.push({ ...h, idx: h.idx + off });
+    }
+  }
+  return out;
+}
+
 const DOC_CAPPED = new Set(['SCR-NET-CALL', 'SCR-CRED-TOKEN-ENV', 'SCR-OBF-EVAL']);
 const AUTH_HEADER_RE = /(?:-H|--header)\s+['"]?\s*(?:proxy-)?(?:authorization|x-[\w-]*(?:key|token|auth)[\w-]*|api-?key|private-token)\s*:[^'"\n]*\$\{?[A-Z0-9_]*(?:TOKEN|SECRET|KEY|PASSWORD|CREDENTIAL)/i;
 const LINE_COMMENT_RE = /^\s*(?:#(?!!)|\/\/|REM\s|::|<!--)/i;
@@ -299,7 +313,7 @@ export function run(ctx) {
     if (!j || typeof j !== 'object') continue;
     const cmdFindings = (cmd, file, fallbackLine, tag) => {
       let worst = 'medium';
-      for (const h of applyRules(cmd, allow)) {
+      for (const h of applyRulesBounded(cmd, allow)) {
         if (sevRank(h.severity) > sevRank(worst)) worst = h.severity;
         add({ id: h.rule.id, severity: h.severity, file, line: lineOf(mf.text, JSON.stringify(cmd).slice(1, -1).slice(0, 40)) ?? fallbackLine, owasp: h.rule.owasp,
           evidence: excerptAround(cmd, h.idx, h.len), message: `${h.rule.msg} (in ${tag})`, remediation: h.rule.fix });
@@ -320,7 +334,7 @@ export function run(ctx) {
       for (const k of NPM_HOOKS) {
         const cmd = j.scripts[k];
         if (typeof cmd !== 'string') continue;
-        const hits = applyRules(cmd, allow);
+        const hits = applyRulesBounded(cmd, allow);
         const sev = hits.some((h) => h.severity === 'high') ? 'high' : 'medium';
         add({ id: 'SCR-HOOK-NPM-INSTALL', severity: sev, file: mf.file, line: lineOf(mf.text, `"${k}"`), owasp: 'AST02', evidence: `${k}: ${escapeShort(cmd)}`,
           message: `npm lifecycle script "${k}" runs automatically on install.`, remediation: 'Avoid install-time scripts; if unavoidable, keep them minimal, readable and pinned.' });
@@ -359,7 +373,7 @@ export function run(ctx) {
     const line = sk.fm.keyLine.hooks ?? null;
     add({ id: 'SCR-HOOK-FRONTMATTER', severity: 'medium', file: sk.file, line, owasp: 'AST04', evidence: escapeShort(`${cmds.length} hook command(s)`),
       message: 'SKILL.md frontmatter declares hooks that run commands automatically.', remediation: 'Review each command; avoid hooks in skills unless the behaviour is documented and necessary.' });
-    for (const c of cmds) for (const x of applyRules(c, allow)) add({ id: x.rule.id, severity: x.severity, file: sk.file, line, owasp: x.rule.owasp, evidence: excerptAround(c, x.idx, x.len), message: `${x.rule.msg} (in frontmatter hook)`, remediation: x.rule.fix });
+    for (const c of cmds) for (const x of applyRulesBounded(c, allow)) add({ id: x.rule.id, severity: x.severity, file: sk.file, line, owasp: x.rule.owasp, evidence: excerptAround(c, x.idx, x.len), message: `${x.rule.msg} (in frontmatter hook)`, remediation: x.rule.fix });
   }
   return out;
 }
