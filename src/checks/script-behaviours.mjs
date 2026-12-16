@@ -145,7 +145,7 @@ export function applyRulesBounded(text, allow, bare = true) {
     for (const h of applyRules(text.slice(off, off + CHUNK), allow, bare)) {
       if (off > 0 && h.idx + h.len <= OVERLAP) continue;
       const k = h.rule.id + h.severity + h.rule.msg; if (seen.has(k)) continue; seen.add(k);
-      perRule.set(h.rule.id, (perRule.get(h.rule.id) ?? 0) + 1); if (perRule.get(h.rule.id) > 3) continue; // at most three distinct hits per rule, so a huge text cannot flood the report
+      perRule.set(h.rule.id, (perRule.get(h.rule.id) ?? 0) + 1); if (perRule.get(h.rule.id) > 3) continue; // one finding per distinct message, at most three per rule: a rule with a fixed message reports once (as per-line scanning does), and NET-CALL keeps up to three different host lists
       out.push({ ...h, idx: h.idx + off });
     }
   }
