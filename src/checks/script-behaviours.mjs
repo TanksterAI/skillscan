@@ -144,7 +144,7 @@ export function applyRulesBounded(text, allow, bare = true) {
   for (let off = 0; off < text.length - OVERLAP; off += CHUNK - OVERLAP) {
     for (const h of applyRules(text.slice(off, off + CHUNK), allow, bare)) {
       if (off > 0 && h.idx + h.len <= OVERLAP) continue;
-      const k = h.rule.id + h.severity; if (seen.has(k)) continue; seen.add(k);
+      const k = h.rule.id + h.severity + h.rule.msg; if (seen.has(k)) continue; seen.add(k);
       out.push({ ...h, idx: h.idx + off });
     }
   }
