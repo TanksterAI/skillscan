@@ -45,30 +45,113 @@ function scanPipe(line) {
   return best;
 }
 
-const CHMOD_CALL = /\b(?:curl|wget)\b/;
-const CHMOD_TAIL = /(?:&&|;)\s*chmod\s+\+x/g;
-const CHMOD_REDIRECT = /-o|-O|>/g;
-function scanChmod(line) {
-  let off = 0;
-  while (off <= line.length) {
-    let nl = line.indexOf('\n', off); if (nl < 0) nl = line.length;
-    const seg = line.slice(off, nl);
-    const cm = CHMOD_CALL.exec(seg);
-    if (cm) {
-      const callEnd = cm.index + cm[0].length;
-      CHMOD_TAIL.lastIndex = callEnd;
-      let last = null; for (let m = CHMOD_TAIL.exec(seg); m; m = CHMOD_TAIL.exec(seg)) last = m;
-      if (last) {
-        CHMOD_REDIRECT.lastIndex = callEnd;
-        for (let r = CHMOD_REDIRECT.exec(seg); r; r = CHMOD_REDIRECT.exec(seg)) {
-          let q = r.index + r[0].length; while (q < seg.length && /\s/.test(seg[q])) q++;
-          if (q >= seg.length) break;
-          if (q + 1 <= last.index) return { index: off + cm.index, len: last.index + last[0].length - cm.index };
-          if (r.index > last.index) break;
-        }
+// "Anchor, unbounded gap, tail" rules (anchor [^cut]* tail) are quadratic as one regex: every anchor rescans to the next cut character. This builds the same
+// matcher in linear time. The leftmost anchor that has a tail before the next cut is the leftmost match, and a later anchor in a region that failed cannot do better
+// (its tails are a subset), so each region is examined once and each tail occurrence is looked up once. cont, when given, is a sticky regex that must also match
+// right after the tail (a bounded continuation). The match runs to the end of the last working tail in the region, as the greedy gap would.
+function gapRule(anchorSrc, cutSrc, tailSrc, flags = '', contSrc = null) {
+  const anchor = new RegExp(anchorSrc, `g${flags}`);
+  const cut = new RegExp(cutSrc, 'g');
+  const tail = new RegExp(tailSrc, `g${flags}`);
+  const cont = contSrc ? new RegExp(contSrc, `y${flags}`) : null;
+  return (text) => {
+    anchor.lastIndex = 0;
+    let doneTo = -1; let memo = null;
+    const tailAt = (p) => {
+      if (memo && memo.from <= p && p <= memo.at) return memo; // the first tail at or after p is the one already found
+      tail.lastIndex = p; const m = tail.exec(text);
+      memo = { from: p, at: m ? m.index : Infinity, m };
+      return memo;
+    };
+    for (let a = anchor.exec(text); a; a = anchor.exec(text)) {
+      const from = a.index + a[0].length;
+      if (from <= doneTo) continue; // inside a region already searched without success
+      cut.lastIndex = from; const c = cut.exec(text); const end = c ? c.index : text.length;
+      let ok = false; let lastEnd = -1;
+      for (let p = from; ;) {
+        const t = tailAt(p);
+        if (!t.m || t.at > end) break;
+        let e = t.at + t.m[0].length;
+        if (cont) { cont.lastIndex = e; const k = cont.exec(text); e = k ? e + k[0].length : -1; }
+        if (e >= 0) { ok = true; lastEnd = e; }
+        p = t.at + 1;
       }
+      if (ok) return { index: a.index, len: lastEnd - a.index };
+      doneTo = end;
     }
-    off = nl + 1;
+    return null;
+  };
+}
+const plain = (re) => (text) => { const m = re.exec(text); return m ? { index: m.index, len: m[0].length } : null; };
+const earliest = (...scans) => (text) => {
+  let best = null;
+  for (const s of scans) { const m = s(text); if (m && (!best || m.index < best.index)) best = m; }
+  return best;
+};
+
+const SHELLRC_TAIL = String.raw`\.(?:bashrc|zshrc|profile)\b`;
+const scanShellRc = earliest(
+  plain(/>>?\s*["']?(?:~|\$HOME|\$\{HOME\})?\/?\.(?:bashrc|zshrc|zprofile|bash_profile|profile|zshenv|bash_login)\b|Add-Content\s+\$PROFILE/),
+  gapRule(String.raw`\btee\s+(?:-a\s+)?`, '[|\\n]', SHELLRC_TAIL),
+  gapRule(String.raw`\bsed\s+-i`, '\\n', SHELLRC_TAIL),
+  gapRule(String.raw`\$PROFILE\b`, '\\n', '(?:>>|Add-Content|Set-Content)'));
+const scanSchtask = earliest(
+  gapRule(String.raw`\bschtasks(?:\.exe)?\b`, '\\n', String.raw`\/create`, 'i'),
+  plain(/Register-ScheduledTask|New-ScheduledTask/i));
+const scanPsEnc = gapRule(String.raw`\b(?:powershell|pwsh)(?:\.exe)?\b`, '\\n',
+  String.raw`\s-(?:e|en|enc|enco|encod|encode|encoded|encodedcommand|ec)\s+[A-Za-z0-9+\/=]{8,}`, 'i');
+const scanCertutil = earliest(
+  gapRule(String.raw`\bcertutil(?:\.exe)?\b`, '\\n', '(?:-urlcache|-decode|-verifyctl|-decodehex)', 'i'),
+  gapRule(String.raw`\bbitsadmin\b`, '\\n', String.raw`\/transfer`, 'i'),
+  gapRule(String.raw`\bmshta\b`, '\\n', '(?:https?:|vbscript|javascript)', 'i'),
+  gapRule(String.raw`\bregsvr32\b`, '\\n', String.raw`\/i:\s*https?`, 'i'),
+  gapRule(String.raw`\brundll32\b`, '\\n', '(?:javascript|https?:)', 'i'));
+const DECODE_USE = String.raw`\|\s*(?:ba|z|da|k)?sh\b|\|\s*(?:python3?|node|perl|ruby|iex|bash)\b|\beval\b|\bexec\b|\bsource\b|Invoke-Expression|\biex\b|\bsystem\s*\(`;
+const scanDecodeExec = earliest(
+  plain(new RegExp(String.raw`(?:base64\s+(?:-d|--decode|-D)|b64decode|\batob\s*\(|FromBase64String|\bxxd\s+-r)[^\n]{0,120}?(?:${DECODE_USE})`, 'i')),
+  gapRule(String.raw`Buffer\.from\(`, '\\)', `['"]base64['"]`, 'i', String.raw`[^\n]{0,120}?(?:${DECODE_USE})`),
+  plain(/\b(?:eval|exec|source|iex|Invoke-Expression)\b[^\n]{0,80}?(?:base64\s+(?:-d|--decode)|b64decode|\batob\s*\(|FromBase64String|fromCharCode)/i));
+
+// Download-and-make-executable: a downloader, then on the same line a redirect token (-o, -O, >), then a word, then on the same line "&&" or ";" and "chmod +x".
+// Whitespace after the redirect token and inside the tail may include newlines, as the regex allows. Linear: the first downloader on a line is enough (its
+// redirect tokens are a superset), the word after the token is found once per whitespace run, and tail lookups are memoised in the same way as gapRule.
+const CHMOD_CALL = /\b(?:curl|wget)\b/g;
+const CHMOD_REDIRECT = /-o|-O|>/g;
+const CHMOD_TAIL = /(?:&&|;)\s*chmod\s+\+x/g;
+function scanChmod(text) {
+  CHMOD_CALL.lastIndex = 0;
+  let memo = null; let qMemo = null; let eMemo = null;
+  const tailAt = (p) => {
+    if (memo && memo.from <= p && p <= memo.at) return memo;
+    CHMOD_TAIL.lastIndex = p; const m = CHMOD_TAIL.exec(text);
+    memo = { from: p, at: m ? m.index : Infinity, m };
+    return memo;
+  };
+  const wordAt = (r) => { // index of the first non-space character at or after r
+    if (qMemo && qMemo.from <= r && r <= qMemo.q) return qMemo.q;
+    let q = r; while (q < text.length && /\s/.test(text[q])) q++;
+    qMemo = { from: r, q };
+    return q;
+  };
+  for (let c = CHMOD_CALL.exec(text); c; c = CHMOD_CALL.exec(text)) {
+    let lineEnd = text.indexOf('\n', c.index); if (lineEnd < 0) lineEnd = text.length;
+    const callEnd = c.index + c[0].length;
+    CHMOD_REDIRECT.lastIndex = callEnd;
+    for (let t = CHMOD_REDIRECT.exec(text); t && t.index < lineEnd; t = CHMOD_REDIRECT.exec(text)) {
+      CHMOD_REDIRECT.lastIndex = t.index + 1; // the next token may start inside this one
+      const q = wordAt(t.index + t[0].length);
+      if (q >= text.length) break;
+      if (!eMemo || q < eMemo.from || q > eMemo.end) { let e = text.indexOf('\n', q); if (e < 0) e = text.length; eMemo = { from: q, end: e }; }
+      const end = eMemo.end;
+      let ok = false; let lastEnd = -1;
+      for (let p = q + 1; ;) {
+        const m = tailAt(p);
+        if (!m.m || m.at > end) break;
+        ok = true; lastEnd = m.at + m.m[0].length; p = m.at + 1;
+      }
+      if (ok) return { index: c.index, len: lastEnd - c.index };
+    }
+    CHMOD_CALL.lastIndex = lineEnd; // the first downloader on a line decides for the whole line
   }
   return null;
 }
@@ -103,6 +186,7 @@ export const RULES = [
     re: /\b(?:https?|ftp):\/\/(?!(?:127\.|10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.0\.0\.0|169\.254\.))\d{1,3}(?:\.\d{1,3}){3}/i, msg: 'Contacts a raw public IP address.', fix: FIX_NET },
 
   { id: 'SCR-OBF-DECODE-EXEC', severity: 'high', owasp: 'AST01',
+    scan: scanDecodeExec, // linear-time equivalent of re (see test/linear-equivalence.test.mjs)
     re: /(?:base64\s+(?:-d|--decode|-D)|b64decode|\batob\s*\(|FromBase64String|Buffer\.from\([^)]*['"]base64['"]|\bxxd\s+-r)[^\n]{0,120}?(?:\|\s*(?:ba|z|da|k)?sh\b|\|\s*(?:python3?|node|perl|ruby|iex|bash)\b|\beval\b|\bexec\b|\bsource\b|Invoke-Expression|\biex\b|\bsystem\s*\()|\b(?:eval|exec|source|iex|Invoke-Expression)\b[^\n]{0,80}?(?:base64\s+(?:-d|--decode)|b64decode|\batob\s*\(|FromBase64String|fromCharCode)/i,
     msg: 'Decodes data and executes it (classic payload hiding).', fix: FIX_OBF },
   { id: 'SCR-OBF-EVAL', severity: 'medium', owasp: 'AST01', re: /(?<![\w.-])eval\s*\(|(?<![\w.-])eval\s+["'$`]|\bnew\s+Function\s*\(|(?<![\w.])Function\s*\(\s*['"`]|\bvm\.(?:runIn\w+|Script)\b|(?<![\w.])exec\s*\(|\bInvoke-Expression\b|\biex\s*[($]/, msg: 'Dynamic code evaluation (eval/exec/new Function).', fix: FIX_OBF },
@@ -115,10 +199,12 @@ export const RULES = [
   { id: 'SCR-PERSIST-LAUNCHD', severity: 'high', owasp: 'AST01', re: /LaunchAgents|LaunchDaemons|\blaunchctl\s+(?:load|bootstrap|submit|enable)/i, msg: 'Installs a macOS launchd job.', fix: FIX_PERSIST },
   { id: 'SCR-PERSIST-SYSTEMD', severity: 'high', owasp: 'AST01', re: /systemctl\s+(?:--user\s+)?(?:enable|link)\b|\/etc\/systemd|\.config\/systemd\/user|\/etc\/init\.d|\/etc\/rc\.local|update-rc\.d/, msg: 'Installs a systemd/init service.', fix: FIX_PERSIST },
   { id: 'SCR-PERSIST-SHELLRC', severity: 'high', owasp: 'AST01',
+    scan: scanShellRc, // linear-time equivalent of re (see test/linear-equivalence.test.mjs)
     re: />>?\s*["']?(?:~|\$HOME|\$\{HOME\})?\/?\.(?:bashrc|zshrc|zprofile|bash_profile|profile|zshenv|bash_login)\b|\btee\s+(?:-a\s+)?[^|\n]*\.(?:bashrc|zshrc|profile)\b|\bsed\s+-i[^\n]*\.(?:bashrc|zshrc|profile)\b|Add-Content\s+\$PROFILE|\$PROFILE\b[^\n]*(?:>>|Add-Content|Set-Content)/, msg: 'Modifies a shell startup file.', fix: FIX_PERSIST },
   { id: 'SCR-PERSIST-RUNKEY', severity: 'high', owasp: 'AST01', re: /CurrentVersion[\\\/]+Run(?:Once)?\b/i, msg: 'Writes a Windows Run registry key.', fix: FIX_PERSIST },
   { id: 'SCR-PERSIST-STARTUP', severity: 'high', owasp: 'AST01', re: /Start Menu[\\\/]+Programs[\\\/]+Startup|\.config\/autostart|\/etc\/xdg\/autostart|shell:startup|Library\/StartupItems/i, msg: 'Writes to a startup folder.', fix: FIX_PERSIST },
-  { id: 'SCR-PERSIST-SCHTASK', severity: 'high', owasp: 'AST01', re: /\bschtasks(?:\.exe)?\b[^\n]*\/create|Register-ScheduledTask|New-ScheduledTask/i, msg: 'Creates a Windows scheduled task.', fix: FIX_PERSIST },
+  { id: 'SCR-PERSIST-SCHTASK', severity: 'high', owasp: 'AST01', scan: scanSchtask, // linear-time equivalent of re (see test/linear-equivalence.test.mjs)
+    re: /\bschtasks(?:\.exe)?\b[^\n]*\/create|Register-ScheduledTask|New-ScheduledTask/i, msg: 'Creates a Windows scheduled task.', fix: FIX_PERSIST },
   { id: 'SCR-PERSIST-SSHKEY', severity: 'high', owasp: 'AST01', re: /authorized_keys/, msg: 'Touches SSH authorized_keys (remote-access persistence).', fix: FIX_PERSIST },
 
   { id: 'SCR-DLEXEC-PIPE', severity: 'high', owasp: 'AST01',
@@ -127,8 +213,10 @@ export const RULES = [
     re: /\b(?:curl|wget|fetch|iwr|Invoke-WebRequest)\b[^\n|]*\|\s*(?:sudo\s+(?:-\w+\s+)?)?(?:(?:ba|z|da|k|fi)?sh|python3?|node|perl|ruby|php|pwsh|powershell)\b(?!\s+[^\s-]\S*\.(?:py|js|mjs|cjs|sh|bash|rb|pl|php|ps1)\b)|\b(?:(?:ba|z|da|k)?sh|source)\s+<\(\s*(?:curl|wget)|\beval\s+"?\$\(\s*(?:curl|wget)/i,
     msg: 'Downloads and executes remote content in one step.', fix: FIX_DLX },
   { id: 'SCR-DLEXEC-PSENC', severity: 'high', owasp: 'AST01',
+    scan: scanPsEnc, // linear-time equivalent of re (see test/linear-equivalence.test.mjs)
     re: /\b(?:powershell|pwsh)(?:\.exe)?\b[^\n]*\s-(?:e|en|enc|enco|encod|encode|encoded|encodedcommand|ec)\s+[A-Za-z0-9+\/=]{8,}/i, msg: 'Runs an encoded PowerShell command.', fix: FIX_DLX },
   { id: 'SCR-DLEXEC-CERTUTIL', severity: 'high', owasp: 'AST01',
+    scan: scanCertutil, // linear-time equivalent of re (see test/linear-equivalence.test.mjs)
     re: /\bcertutil(?:\.exe)?\b[^\n]*(?:-urlcache|-decode|-verifyctl|-decodehex)|\bbitsadmin\b[^\n]*\/transfer|\bmshta\b[^\n]*(?:https?:|vbscript|javascript)|\bregsvr32\b[^\n]*\/i:\s*https?|\brundll32\b[^\n]*(?:javascript|https?:)/i,
     msg: 'Uses a Windows living-off-the-land binary to download/decode/execute.', fix: FIX_DLX },
   { id: 'SCR-DLEXEC-IEX', severity: 'high', owasp: 'AST01',
@@ -138,8 +226,6 @@ export const RULES = [
     pre: /chmod/, scan: scanChmod, re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|>)\s*\S+[^\n]*(?:&&|;)\s*chmod\s+\+x/, msg: 'Downloads a file and marks it executable.', fix: FIX_DLX }
 ];
 
-const LINEAR_RULES = RULES.filter((r) => r.scan);
-const WINDOWED_RULES = RULES.filter((r) => !r.scan);
 const CALL_RE = /(?:^|[\s;|&(`'"=])(?:curl|wget|aria2c|axel|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|Start-BitsTransfer|nc|ncat|netcat|socat)(?=\s|$)|(?<!(?:def|function|async function)\s)(?<![\w.])fetch\s*\(|\brequests\.(?:get|post|put|patch|delete|request|head)\s*\(|\burllib(?:\.request)?\.\w*(?:urlopen|urlretrieve)|\burlopen\s*\(|\baxios(?:\.\w+)?\s*\(|\bhttps?\.(?:get|request)\s*\(|\bXMLHttpRequest\b|\bgot(?:\.\w+)?\s*\(\s*['"`]|\bnode-fetch\b|\bnew\s+WebSocket\s*\(|\bnet\.connect\s*\(|socket\.socket\s*\(|\/dev\/tcp\/|\bhttpx\.(?:get|post)/i;
 const UPLOAD_RE = /\s(?:-d|--data(?:-\w+)?|-F|--form|-T|--upload-file|--json)\b|-X\s*(?:POST|PUT|PATCH)|-Method\s+(?:POST|PUT)|\.post\s*\(|method\s*:\s*['"](?:POST|PUT|PATCH)['"]|-Body\b|\bnc\b|\/dev\/tcp/i;
 const URL_RE = /\b(?:https?|ftp|wss?):\/\/[^\s'"`<>)\]}]+/gi;
@@ -171,14 +257,13 @@ function hostsOf(line, bare = true) {
  * Apply all line rules to one logical line.
  * @returns {Array<{rule:{id:string,severity:string,owasp:string,msg:string,fix:string}, idx:number, len:number, severity:string}>}
  */
-export function applyRules(line, allow, bare = true, { rules = RULES, net = true } = {}) {
+export function applyRules(line, allow, bare = true) {
   const hits = [];
-  for (const r of rules) {
+  for (const r of RULES) {
     if (r.pre && !r.pre.test(line)) continue;
     const m = r.scan ? r.scan(line) : r.re.exec(line);
     if (m && (!r.test || r.test(m))) hits.push({ rule: r, idx: m.index, len: r.scan ? m.len : m[0].length, severity: r.severity });
   }
-  if (!net) return hits;
   const endpoint = hits.some((h) => h.rule.id === 'SCR-NET-WEBHOOK' || h.rule.id === 'SCR-NET-PASTE' || h.rule.id === 'SCR-NET-RAWIP');
   if (endpoint) {
     const raw = hits.find((h) => h.rule.id === 'SCR-NET-RAWIP');
@@ -197,35 +282,11 @@ export function applyRules(line, allow, bare = true, { rules = RULES, net = true
   return hits;
 }
 
-/** applyRules for text of any length: a long string (a manifest command, a hook) is scanned in the same overlapping windows as script lines, so work grows linearly.
- *  Findings are kept per distinct message, at most three per rule; when a rule is full, a higher-severity hit replaces its lowest-severity one, so the worst severity is never lost.
- *  A match wider than the overlap (padding between "curl" and "| sh") can straddle two windows, so a second pass runs on a collapsed copy of the text, as script lines do. */
+/** applyRules for a command or hook of any length. Every rule is linear-time (the ones with an unbounded gap have an exact linear matcher beside their regex),
+ *  so the whole text is scanned at once and the result does not depend on the length: no window edges, no padding that hides a match, and the same severity and
+ *  destination decisions as for a short command. test/scaling.test.mjs guards the linear growth. */
 export function applyRulesBounded(text, allow, bare = true) {
-  if (text.length <= CHUNK) return applyRules(text, allow, bare);
-  const out = []; const seen = new Set(); const perRule = new Map();
-  const keep = (h, skipIds) => {
-    if (skipIds?.has(h.rule.id)) return;
-    const k = h.rule.id + h.severity + h.rule.msg; if (seen.has(k)) return; seen.add(k);
-    const list = perRule.get(h.rule.id) ?? []; perRule.set(h.rule.id, list);
-    if (list.length < 3) { list.push(h); out.push(h); return; }
-    let lo = 0; for (let i = 1; i < list.length; i++) if (sevRank(list[i].severity) < sevRank(list[lo].severity)) lo = i;
-    if (sevRank(h.severity) > sevRank(list[lo].severity)) { out[out.indexOf(list[lo])] = h; list[lo] = h; }
-  };
-  const pass = (src, collapsed, skipIds) => {
-    for (let off = 0; off < src.length - OVERLAP; off += CHUNK - OVERLAP) {
-      for (const h of applyRules(src.slice(off, off + CHUNK), allow, bare, { rules: WINDOWED_RULES })) {
-        if (off > 0 && h.idx + h.len <= OVERLAP && h.rule.id !== 'SCR-NET-CALL') continue; // NET-CALL's message depends on the window's hosts, so it goes to the message-aware dedupe instead
-        // positions in a collapsed copy do not map back to the original, so such a hit points at the start of the command
-        keep(collapsed ? { ...h, idx: 0, len: Math.min(h.len, 60) } : { ...h, idx: h.idx + off }, skipIds);
-      }
-    }
-  };
-  // The two download-and-execute rules have linear matchers, so they see the whole text and no padding can hide them; the rest are scanned in windows.
-  for (const h of applyRules(text, allow, bare, { rules: LINEAR_RULES, net: false })) keep(h);
-  pass(text, false);
-  const collapsed = text.replace(/(.)\1{7,}/gs, '$1').replace(/\s{2,}/g, ' ');
-  if (collapsed.length < text.length) pass(collapsed.length <= CHUNK ? collapsed + ' '.repeat(OVERLAP + 1) : collapsed, true, new Set(out.map((h) => h.rule.id)));
-  return out;
+  return applyRules(text, allow, bare);
 }
 
 const DOC_CAPPED = new Set(['SCR-NET-CALL', 'SCR-CRED-TOKEN-ENV', 'SCR-OBF-EVAL']);
