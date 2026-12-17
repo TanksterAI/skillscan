@@ -63,7 +63,9 @@ test('the redirect choice and match length agree with the regex on chained redir
     'curl > a > b > c && chmod +x c && chmod +x d',
     'wget -O x >> y;chmod +x y',
     'curl -o\n a && chmod +x a ; chmod +x b',
-    'curl a > b\ncurl c > d && chmod +x d'
+    'curl a > b\ncurl c > d && chmod +x d',
+    'curl>a;chmod +x>\nb;chmod +x',
+    'curl -o a ;chmod +x a -o\n b ;chmod +x b'
   ];
   for (const t of cases) {
     const a = rule.re.exec(t); const b = rule.scan(t);

@@ -115,6 +115,7 @@ const scanDecodeExec = earliest(
 // Download-and-make-executable: a downloader, then on the same line a redirect token (-o, -O, >), then a word, then on the same line "&&" or ";" and "chmod +x".
 // Whitespace after the redirect token and inside the tail may include newlines, as the regex allows. Linear: the first downloader on a line is enough (its
 // redirect tokens are a superset), the word after the token is found once per whitespace run, and tail lookups are memoised in the same way as gapRule.
+// The regex's gap before the redirect is greedy, so among the redirects on the downloader's line the last one that works decides where the match ends.
 const CHMOD_CALL = /\b(?:curl|wget)\b/g;
 const CHMOD_REDIRECT = /-o|-O|>/g;
 const CHMOD_TAIL = /(?:&&|;)\s*chmod\s+\+x/g;
@@ -134,6 +135,19 @@ function scanChmod(text) {
     rMemo = { from: p, at: t ? t.index : Infinity, t };
     return t;
   };
+  let lt = null; // last "&&/; chmod +x" that starts at or before a line end, found once per line end
+  const lastTailIn = (q, end) => {
+    if (!lt || lt.end !== end || q + 1 < lt.from) {
+      let at = -1; let e = -1;
+      for (let p = q + 1; ;) {
+        const m = tailAt(p);
+        if (!m.m || m.at > end) break;
+        at = m.at; e = m.at + m.m[0].length; p = m.at + 1;
+      }
+      lt = { end, from: q + 1, at, e };
+    }
+    return lt.at >= q + 1 ? lt : null;
+  };
   const wordAt = (r) => { // index of the first non-space character at or after r
     if (qMemo && qMemo.from <= r && r <= qMemo.q) return qMemo.q;
     let q = r; while (q < text.length && /\s/.test(text[q])) q++;
@@ -143,19 +157,15 @@ function scanChmod(text) {
   for (let c = CHMOD_CALL.exec(text); c; c = CHMOD_CALL.exec(text)) {
     let lineEnd = text.indexOf('\n', c.index); if (lineEnd < 0) lineEnd = text.length;
     const callEnd = c.index + c[0].length;
+    let best = -1; // end of the match for the last redirect on the line that works
     for (let t = redirectAt(callEnd); t && t.index < lineEnd; t = redirectAt(t.index + 1)) { // the next token may start inside this one
       const q = wordAt(t.index + t[0].length);
       if (q >= text.length) break;
       if (!eMemo || q < eMemo.from || q > eMemo.end) { let e = text.indexOf('\n', q); if (e < 0) e = text.length; eMemo = { from: q, end: e }; }
-      const end = eMemo.end;
-      let ok = false; let lastEnd = -1;
-      for (let p = q + 1; ;) {
-        const m = tailAt(p);
-        if (!m.m || m.at > end) break;
-        ok = true; lastEnd = m.at + m.m[0].length; p = m.at + 1;
-      }
-      if (ok) return { index: c.index, len: lastEnd - c.index };
+      const r = lastTailIn(q, eMemo.end);
+      if (r) best = r.e;
     }
+    if (best >= 0) return { index: c.index, len: best - c.index };
     CHMOD_CALL.lastIndex = lineEnd; // the first downloader on a line decides for the whole line
   }
   return null;
