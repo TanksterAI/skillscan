@@ -17,6 +17,62 @@ const FIX_PERSIST = 'Skills must not install persistence (scheduled jobs, login 
 const FIX_DLX = 'Never pipe downloaded content to an interpreter. Pin and review any dependency, and verify a hash before running it.';
 const FIX_OBF = 'Replace encoded/obfuscated code with readable source so it can be reviewed.';
 
+// Linear-time matchers for the two rules whose single regex rescans to the end of the line from every "curl" (quadratic on a line of repeated "curl ").
+// They return the same match (start and length) the regexes would: the gap after the downloader may not cross "|" (pipe rule) or a newline, so a line is cut at those
+// boundaries and each piece is examined once.
+const PIPE_CALL = /\b(?:curl|wget|fetch|iwr|Invoke-WebRequest)\b/i;
+const PIPE_AFTER = /\|\s*(?:sudo\s+(?:-\w+\s+)?)?(?:(?:ba|z|da|k|fi)?sh|python3?|node|perl|ruby|php|pwsh|powershell)\b(?!\s+[^\s-]\S*\.(?:py|js|mjs|cjs|sh|bash|rb|pl|php|ps1)\b)/iy;
+const PIPE_ALT = /\b(?:(?:ba|z|da|k)?sh|source)\s+<\(\s*(?:curl|wget)|\beval\s+"?\$\(\s*(?:curl|wget)/i;
+const PIPE_BOUNDARY = /[|\n]/g;
+function scanPipe(line) {
+  let best = null;
+  let start = 0;
+  PIPE_BOUNDARY.lastIndex = 0;
+  for (let b = PIPE_BOUNDARY.exec(line); b; b = PIPE_BOUNDARY.exec(line)) {
+    const p = b.index;
+    if (b[0] === '|') {
+      const cm = PIPE_CALL.exec(line.slice(start, p));
+      if (cm) {
+        PIPE_AFTER.lastIndex = p;
+        const am = PIPE_AFTER.exec(line);
+        if (am) { best = { index: start + cm.index, len: p + am[0].length - (start + cm.index) }; break; }
+      }
+    }
+    start = p + 1;
+  }
+  const alt = PIPE_ALT.exec(line);
+  if (alt && (!best || alt.index < best.index)) best = { index: alt.index, len: alt[0].length };
+  return best;
+}
+
+const CHMOD_CALL = /\b(?:curl|wget)\b/;
+const CHMOD_TAIL = /(?:&&|;)\s*chmod\s+\+x/g;
+const CHMOD_REDIRECT = /-o|-O|>/g;
+function scanChmod(line) {
+  let off = 0;
+  while (off <= line.length) {
+    let nl = line.indexOf('\n', off); if (nl < 0) nl = line.length;
+    const seg = line.slice(off, nl);
+    const cm = CHMOD_CALL.exec(seg);
+    if (cm) {
+      const callEnd = cm.index + cm[0].length;
+      CHMOD_TAIL.lastIndex = callEnd;
+      let last = null; for (let m = CHMOD_TAIL.exec(seg); m; m = CHMOD_TAIL.exec(seg)) last = m;
+      if (last) {
+        CHMOD_REDIRECT.lastIndex = callEnd;
+        for (let r = CHMOD_REDIRECT.exec(seg); r; r = CHMOD_REDIRECT.exec(seg)) {
+          let q = r.index + r[0].length; while (q < seg.length && /\s/.test(seg[q])) q++;
+          if (q >= seg.length) break;
+          if (q + 1 <= last.index) return { index: off + cm.index, len: last.index + last[0].length - cm.index };
+          if (r.index > last.index) break;
+        }
+      }
+    }
+    off = nl + 1;
+  }
+  return null;
+}
+
 /** @type {Rule[]} */
 export const RULES = [
   { id: 'SCR-CRED-SSH', severity: 'high', owasp: 'AST01', re: /\.ssh[\/\\]|\bid_(?:rsa|ed25519|ecdsa|dsa)\b/, msg: 'References SSH keys/config.', fix: FIX_CRED },
@@ -66,7 +122,8 @@ export const RULES = [
   { id: 'SCR-PERSIST-SSHKEY', severity: 'high', owasp: 'AST01', re: /authorized_keys/, msg: 'Touches SSH authorized_keys (remote-access persistence).', fix: FIX_PERSIST },
 
   { id: 'SCR-DLEXEC-PIPE', severity: 'high', owasp: 'AST01',
-    pre: /\||<\(|eval/i, // cheap necessary condition: every branch needs one of these, so a line without them skips the regex
+    pre: /\||<\(|eval/i, // cheap necessary condition: every branch needs one of these, so a line without them skips the matcher
+    scan: scanPipe, // linear-time equivalent of re; re is kept as the readable specification and is checked against scan in test/linear-equivalence.test.mjs
     re: /\b(?:curl|wget|fetch|iwr|Invoke-WebRequest)\b[^\n|]*\|\s*(?:sudo\s+(?:-\w+\s+)?)?(?:(?:ba|z|da|k|fi)?sh|python3?|node|perl|ruby|php|pwsh|powershell)\b(?!\s+[^\s-]\S*\.(?:py|js|mjs|cjs|sh|bash|rb|pl|php|ps1)\b)|\b(?:(?:ba|z|da|k)?sh|source)\s+<\(\s*(?:curl|wget)|\beval\s+"?\$\(\s*(?:curl|wget)/i,
     msg: 'Downloads and executes remote content in one step.', fix: FIX_DLX },
   { id: 'SCR-DLEXEC-PSENC', severity: 'high', owasp: 'AST01',
@@ -78,9 +135,11 @@ export const RULES = [
     re: /(?:\biex\b|Invoke-Expression)[^\n]{0,80}?(?:DownloadString|DownloadFile|\biwr\b|Invoke-WebRequest|\birm\b|Invoke-RestMethod|WebClient)|(?:DownloadString|Invoke-WebRequest|\biwr\b|\birm\b)[^\n]{0,80}\|\s*(?:iex|Invoke-Expression)/i,
     msg: 'Downloads a script and evaluates it in PowerShell.', fix: FIX_DLX },
   { id: 'SCR-DLEXEC-CHMOD', severity: 'medium', owasp: 'AST01',
-    pre: /chmod/, re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|>)\s*\S+[^\n]*(?:&&|;)\s*chmod\s+\+x/, msg: 'Downloads a file and marks it executable.', fix: FIX_DLX }
+    pre: /chmod/, scan: scanChmod, re: /\b(?:curl|wget)\b[^\n]*(?:-o|-O|>)\s*\S+[^\n]*(?:&&|;)\s*chmod\s+\+x/, msg: 'Downloads a file and marks it executable.', fix: FIX_DLX }
 ];
 
+const LINEAR_RULES = RULES.filter((r) => r.scan);
+const WINDOWED_RULES = RULES.filter((r) => !r.scan);
 const CALL_RE = /(?:^|[\s;|&(`'"=])(?:curl|wget|aria2c|axel|Invoke-WebRequest|Invoke-RestMethod|iwr|irm|Start-BitsTransfer|nc|ncat|netcat|socat)(?=\s|$)|(?<!(?:def|function|async function)\s)(?<![\w.])fetch\s*\(|\brequests\.(?:get|post|put|patch|delete|request|head)\s*\(|\burllib(?:\.request)?\.\w*(?:urlopen|urlretrieve)|\burlopen\s*\(|\baxios(?:\.\w+)?\s*\(|\bhttps?\.(?:get|request)\s*\(|\bXMLHttpRequest\b|\bgot(?:\.\w+)?\s*\(\s*['"`]|\bnode-fetch\b|\bnew\s+WebSocket\s*\(|\bnet\.connect\s*\(|socket\.socket\s*\(|\/dev\/tcp\/|\bhttpx\.(?:get|post)/i;
 const UPLOAD_RE = /\s(?:-d|--data(?:-\w+)?|-F|--form|-T|--upload-file|--json)\b|-X\s*(?:POST|PUT|PATCH)|-Method\s+(?:POST|PUT)|\.post\s*\(|method\s*:\s*['"](?:POST|PUT|PATCH)['"]|-Body\b|\bnc\b|\/dev\/tcp/i;
 const URL_RE = /\b(?:https?|ftp|wss?):\/\/[^\s'"`<>)\]}]+/gi;
@@ -112,13 +171,14 @@ function hostsOf(line, bare = true) {
  * Apply all line rules to one logical line.
  * @returns {Array<{rule:{id:string,severity:string,owasp:string,msg:string,fix:string}, idx:number, len:number, severity:string}>}
  */
-export function applyRules(line, allow, bare = true) {
+export function applyRules(line, allow, bare = true, { rules = RULES, net = true } = {}) {
   const hits = [];
-  for (const r of RULES) {
+  for (const r of rules) {
     if (r.pre && !r.pre.test(line)) continue;
-    const m = r.re.exec(line);
-    if (m && (!r.test || r.test(m))) hits.push({ rule: r, idx: m.index, len: m[0].length, severity: r.severity });
+    const m = r.scan ? r.scan(line) : r.re.exec(line);
+    if (m && (!r.test || r.test(m))) hits.push({ rule: r, idx: m.index, len: r.scan ? m.len : m[0].length, severity: r.severity });
   }
+  if (!net) return hits;
   const endpoint = hits.some((h) => h.rule.id === 'SCR-NET-WEBHOOK' || h.rule.id === 'SCR-NET-PASTE' || h.rule.id === 'SCR-NET-RAWIP');
   if (endpoint) {
     const raw = hits.find((h) => h.rule.id === 'SCR-NET-RAWIP');
@@ -153,13 +213,15 @@ export function applyRulesBounded(text, allow, bare = true) {
   };
   const pass = (src, collapsed, skipIds) => {
     for (let off = 0; off < src.length - OVERLAP; off += CHUNK - OVERLAP) {
-      for (const h of applyRules(src.slice(off, off + CHUNK), allow, bare)) {
+      for (const h of applyRules(src.slice(off, off + CHUNK), allow, bare, { rules: WINDOWED_RULES })) {
         if (off > 0 && h.idx + h.len <= OVERLAP && h.rule.id !== 'SCR-NET-CALL') continue; // NET-CALL's message depends on the window's hosts, so it goes to the message-aware dedupe instead
         // positions in a collapsed copy do not map back to the original, so such a hit points at the start of the command
         keep(collapsed ? { ...h, idx: 0, len: Math.min(h.len, 60) } : { ...h, idx: h.idx + off }, skipIds);
       }
     }
   };
+  // The two download-and-execute rules have linear matchers, so they see the whole text and no padding can hide them; the rest are scanned in windows.
+  for (const h of applyRules(text, allow, bare, { rules: LINEAR_RULES, net: false })) keep(h);
   pass(text, false);
   const collapsed = text.replace(/(.)\1{7,}/gs, '$1').replace(/\s{2,}/g, ' ');
   if (collapsed.length < text.length) pass(collapsed.length <= CHUNK ? collapsed + ' '.repeat(OVERLAP + 1) : collapsed, true, new Set(out.map((h) => h.rule.id)));
