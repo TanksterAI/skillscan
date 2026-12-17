@@ -20,6 +20,10 @@ const CASES = {
   'repeated Buffer.from with tails': rep('Buffer.from( "base64" x ', ''),
   'repeated pipes': rep('curl x | ', ''),
   'repeated upload calls': rep('curl -d x http://z.test ', ''),
+  'many downloader lines with one redirect at the very end': rep('curl a\n', '> x'),
+  'many downloader lines with no redirect and a chmod': rep('curl a\n', 'chmod'),
+  'a URL ending in a long run of punctuation then a letter': `curl http://a.test/${','.repeat(N)}x`,
+  'a URL ending in a long run of dots': `curl http://a.test/${'.'.repeat(N)}x`,
   'a long run of whitespace after a redirect': `curl -o${' '.repeat(N)}x && chmod +x f`
 };
 for (const [name, text] of Object.entries(CASES)) {
