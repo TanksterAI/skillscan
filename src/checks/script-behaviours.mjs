@@ -127,6 +127,13 @@ function scanChmod(text) {
     memo = { from: p, at: m ? m.index : Infinity, m };
     return memo;
   };
+  let rMemo = null;
+  const redirectAt = (p) => { // first redirect token at or after p; one search serves every start up to it, so lines without a redirect cost nothing extra
+    if (rMemo && rMemo.from <= p && p <= rMemo.at) return rMemo.t;
+    CHMOD_REDIRECT.lastIndex = p; const t = CHMOD_REDIRECT.exec(text);
+    rMemo = { from: p, at: t ? t.index : Infinity, t };
+    return t;
+  };
   const wordAt = (r) => { // index of the first non-space character at or after r
     if (qMemo && qMemo.from <= r && r <= qMemo.q) return qMemo.q;
     let q = r; while (q < text.length && /\s/.test(text[q])) q++;
@@ -136,9 +143,7 @@ function scanChmod(text) {
   for (let c = CHMOD_CALL.exec(text); c; c = CHMOD_CALL.exec(text)) {
     let lineEnd = text.indexOf('\n', c.index); if (lineEnd < 0) lineEnd = text.length;
     const callEnd = c.index + c[0].length;
-    CHMOD_REDIRECT.lastIndex = callEnd;
-    for (let t = CHMOD_REDIRECT.exec(text); t && t.index < lineEnd; t = CHMOD_REDIRECT.exec(text)) {
-      CHMOD_REDIRECT.lastIndex = t.index + 1; // the next token may start inside this one
+    for (let t = redirectAt(callEnd); t && t.index < lineEnd; t = redirectAt(t.index + 1)) { // the next token may start inside this one
       const q = wordAt(t.index + t[0].length);
       if (q >= text.length) break;
       if (!eMemo || q < eMemo.from || q > eMemo.end) { let e = text.indexOf('\n', q); if (e < 0) e = text.length; eMemo = { from: q, end: e }; }
@@ -239,9 +244,12 @@ export function hostAllowed(host, allow) {
   return allow.some((a) => (a.startsWith('*.') ? h.endsWith(a.slice(1)) : h === a || h.endsWith(`.${a}`)));
 }
 
+// Drops trailing '.', ',' and ';' with a backwards scan: the regex form /[.,;]+$/ retries from every punctuation start in a long run (quadratic).
+function trimTrailing(u) { let e = u.length; while (e > 0 && (u[e - 1] === '.' || u[e - 1] === ',' || u[e - 1] === ';')) e--; return u.slice(0, e); }
+
 function hostsOf(line, bare = true) {
   const hosts = [];
-  for (const m of line.matchAll(URL_RE)) { try { hosts.push(new URL(m[0].replace(/[.,;]+$/, '')).hostname); } catch { /* ignore */ } }
+  for (const m of line.matchAll(URL_RE)) { try { hosts.push(new URL(trimTrailing(m[0])).hostname); } catch { /* ignore */ } }
   const ci = bare ? line.search(/\b(?:curl|wget)\b/i) : -1;
   if (ci >= 0) {
     for (let tok of line.slice(ci).split(/\s+/).slice(1)) {
