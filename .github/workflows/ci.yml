@@ -18,3 +18,20 @@ jobs:
           node-version: 'node'
       - run: node --version
       - run: npm test
+
+  actor:
+    # The Apify Actor: its own dependencies (from the lockfile) and Node 26, as its image uses.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: actors/skill-scan
+      - run: npm run typecheck
+        working-directory: actors/skill-scan
+      - run: npm test
+        working-directory: actors/skill-scan
+      # The image as Apify builds it: the production install and the build-time self-scan.
+      - run: docker build -f actors/skill-scan/Dockerfile .
