@@ -143,6 +143,8 @@ export async function skillScan(rawUrl: unknown, env: ScanEnv): Promise<ToolAnsw
     timer = setTimeout(() => {
       stop.abort();
       const answer = fail(rawUrl, 'time_limit', 'The scan reached its time limit and was stopped, so nothing was charged.');
+      // A removal that hangs must not hold the answer back: it gets one more grace period.
+      if (running.base !== undefined) setTimeout(() => resolve(answer), env.watchdogGraceMs ?? WATCHDOG_GRACE_MS);
       if (running.base === undefined) resolve(answer);
       else void (env.removeDir ?? removeDir)(running.base).then(() => resolve(answer));
     }, (env.deadlineMs ?? SCAN_DEADLINE_MS) + (env.watchdogGraceMs ?? WATCHDOG_GRACE_MS));

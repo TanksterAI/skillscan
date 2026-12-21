@@ -35,6 +35,14 @@ test('a scanner that never answers ends as a free time_limit, and the temporary 
   assert.deepEqual(readdirSync(tmp), []);
 });
 
+test('a removal that never finishes does not hold back the watchdog answer', { timeout: 5000 }, async () => {
+  const removeDir = (dir: string) => {
+    rmSync(dir, { recursive: true, force: true });
+    return never();
+  };
+  await timedOut(scan({ engine: never, removeDir, deadlineMs: 500, watchdogGraceMs: 100 }));
+});
+
 test('a request that ignores its abort signal ends as a free time_limit, and the signal was aborted', { timeout: 5000 }, async () => {
   let seen: AbortSignal | undefined;
   const hung = ((_url: unknown, init?: RequestInit) => ((seen = init?.signal ?? undefined), never())) as typeof fetch;
