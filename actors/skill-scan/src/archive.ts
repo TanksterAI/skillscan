@@ -81,8 +81,10 @@ export function gunzipLimited(data: Buffer, maxBytes: number): Promise<Buffer> {
 }
 
 /** Gunzip, then extract. */
-export async function extractTarball(gzipped: Buffer, dest: string, limits: ArchiveLimits = ARCHIVE_LIMITS): Promise<ExtractSummary> {
-  return extractTar(await gunzipLimited(gzipped, limits.maxExpandedBytes + 8 * 1024 * 1024), dest, limits);
+export async function extractTarball(gzipped: Buffer, dest: string, limits: ArchiveLimits = ARCHIVE_LIMITS, stop?: AbortSignal): Promise<ExtractSummary> {
+  const tar = await gunzipLimited(gzipped, limits.maxExpandedBytes + 8 * 1024 * 1024);
+  stop?.throwIfAborted(); // decompression takes a while; a scan stopped meanwhile writes nothing
+  return extractTar(tar, dest, limits);
 }
 
 const BLOCK = 512;

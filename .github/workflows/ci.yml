@@ -33,5 +33,10 @@ jobs:
         working-directory: actors/skill-scan
       - run: npm test
         working-directory: actors/skill-scan
+      # Every mutant's text still matches the source once (the full mutation run is too slow for CI).
+      - run: node test/mutation.ts
+        working-directory: actors/skill-scan
+        env:
+          MUTATION_DRY: '1'
       # The image as Apify builds it: the production install and the build-time self-scan.
       - run: docker build -f actors/skill-scan/Dockerfile .

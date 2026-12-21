@@ -36,6 +36,8 @@ export interface ScanEnv {
   deadlineMs?: number;
   watchdogGraceMs?: number;
   engine?: EngineRunner;
+  /** How a temporary directory is removed (tests time it). */
+  removeDir?: (dir: string) => Promise<void>;
   /** A directory the scan may create its temporary directory in. */
   tmpRoot: string;
   limits?: ArchiveLimits;
@@ -142,11 +144,13 @@ export async function skillScan(rawUrl: unknown, env: ScanEnv): Promise<ToolAnsw
       stop.abort();
       const answer = fail(rawUrl, 'time_limit', 'The scan reached its time limit and was stopped, so nothing was charged.');
       if (running.base === undefined) resolve(answer);
-      else void removeDir(running.base).then(() => resolve(answer));
+      else void (env.removeDir ?? removeDir)(running.base).then(() => resolve(answer));
     }, (env.deadlineMs ?? SCAN_DEADLINE_MS) + (env.watchdogGraceMs ?? WATCHDOG_GRACE_MS));
   });
   try {
-    return await Promise.race([scanOnce(rawUrl, env, running), watchdog]);
+    const answer = await Promise.race([scanOnce(rawUrl, env, running), watchdog]);
+    // Once the watchdog has fired its answer is the only one, so nothing finished late is charged.
+    return stop.signal.aborted ? await watchdog : answer;
   } finally {
     clearTimeout(timer);
   }
@@ -185,7 +189,7 @@ async function scanOnce(rawUrl: unknown, env: ScanEnv, running: Running): Promis
     if (running.signal.aborted) return fail(rawUrl, 'time_limit', 'The scan reached its time limit and was stopped, so nothing was charged.');
     base = await mkdtemp(join(env.tmpRoot, 'skill-scan-'));
     running.base = base;
-    const extracted = await extractTarball(tarball, join(base, 'repo'), limits);
+    const extracted = await extractTarball(tarball, join(base, 'repo'), limits, running.signal);
     const root = resolveFolder(join(base, 'repo'), parsed.path);
     if (root === undefined) return fail(rawUrl, 'path_not_found', 'The folder in the URL is not in the repository at that ref, or it is a file. If the branch name has a slash in it, use a tag or a commit in the URL instead, because the first segment after /tree/ is read as the ref. Nothing was charged.');
     const found = findSkillFolders(root, { maxFolders });
@@ -227,6 +231,6 @@ async function scanOnce(rawUrl: unknown, env: ScanEnv, running: Running): Promis
     if (error instanceof GithubError || error instanceof ArchiveError) return fail(rawUrl, error.code, error.message);
     return fail(rawUrl, 'github_error', 'The scan could not be completed, so nothing was charged.');
   } finally {
-    if (base !== undefined) await removeDir(base);
+    if (base !== undefined) await (env.removeDir ?? removeDir)(base);
   }
 }

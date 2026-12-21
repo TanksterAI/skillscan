@@ -6,6 +6,7 @@ import { mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { skillScan, type ScanEnv } from '../src/scan.ts';
+import { extractTarball } from '../src/archive.ts';
 import { Billing } from '../src/billing.ts';
 import { createLimiter } from '../src/limiter.ts';
 import { createActorServer, type ScanFn } from '../src/tools.ts';
@@ -53,6 +54,29 @@ test('a download that arrives after the watchdog fired creates no temporary dire
   release();
   await new Promise((r) => setTimeout(r, 300));
   assert.equal(engineRuns, 0);
+  assert.deepEqual(readdirSync(tmp), []);
+});
+
+test('a result finished after the watchdog fired, while still cleaning up, is answered as time_limit and not charged', { timeout: 10_000 }, async () => {
+  // The scan's own cleanup is held until the watchdog starts its own, and finishes first, so the
+  // scan's answer settles before the watchdog's.
+  let finishOwn!: () => void;
+  let removals = 0;
+  const removeDir = (dir: string) => {
+    rmSync(dir, { recursive: true, force: true });
+    if (++removals === 1) return new Promise<void>((resolve) => (finishOwn = resolve));
+    finishOwn();
+    return new Promise<void>((resolve) => setTimeout(resolve, 100));
+  };
+  await timedOut(scan({ engine: async () => ({ ok: false, error: 'engine_error', message: 'x' }), removeDir, deadlineMs: 3000, watchdogGraceMs: 100 }));
+  assert.equal(removals, 2, 'positive control: the watchdog fired while the scan was still cleaning up');
+});
+
+test('extraction writes nothing once the scan has been stopped', async () => {
+  const dest = join(tmp, 'stopped');
+  const stop = new AbortController();
+  stop.abort();
+  await assert.rejects(extractTarball(repoTgz({ 'SKILL.md': SKILL_MD }), dest, undefined, stop.signal), { name: 'AbortError' });
   assert.deepEqual(readdirSync(tmp), []);
 });
 
