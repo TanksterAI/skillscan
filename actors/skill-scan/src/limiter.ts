@@ -67,19 +67,20 @@ export function createLimiter(limit: RateLimit = RATE_LIMIT, now: () => number =
       starts.push(t);
       active++;
       let released = false;
-      const release = () => {
-        if (released) return;
-        released = true;
-        active--;
-      };
       return {
         ok: true,
-        release,
-        cancel: () => {
+        release() {
           if (released) return;
-          release();
-          const i = starts.lastIndexOf(t);
-          if (i !== -1) starts.splice(i, 1);
+          released = true;
+          active--;
+        },
+        cancel() {
+          if (!released) {
+            released = true;
+            active--;
+            const i = starts.lastIndexOf(t);
+            if (i !== -1) starts.splice(i, 1);
+          }
         },
       };
     },
