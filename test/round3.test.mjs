@@ -254,12 +254,12 @@ test('S-C: docs/CORPUS.md first result table shows the current 265', () => {
   assert.doesNotMatch(first, /\*\*263\*\*/);
 });
 
-// S-D: SECURITY.md works without private vulnerability reporting.
-test('S-D: SECURITY.md gives an issue-based first contact that carries no details, and keeps the advisory route as secondary', () => {
+// S-D: SECURITY.md sends reports to private vulnerability reporting, which is enabled on the repository.
+test('S-D: SECURITY.md gives private vulnerability reporting as the route, and never asks for a public issue', () => {
   const t = readFileSync(join(root, 'SECURITY.md'), 'utf8');
-  assert.match(t, /Security: please contact me/);
-  assert.match(t, /without (?:any )?details/i);
-  assert.match(t, /private channel/i);
-  assert.ok(t.indexOf('Security: please contact me') < t.indexOf("Advisories"), 'issue route comes first');
   assert.match(t, /private vulnerability reporting/i);
+  assert.match(t, /Report a vulnerability/);
+  assert.match(t, /Do not post details of a vulnerability in a public issue or pull request/);
+  assert.doesNotMatch(t, /open a GitHub issue|please contact me/i);
+  assert.match(t, /minimal input folder or file that reproduces/);
 });
