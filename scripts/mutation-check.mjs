@@ -102,7 +102,7 @@ const MUTANTS = [
   { name: 'over-privilege: ionice not a wrapper (S-B)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace(/\['ionice', new Set\(\[[^\]]*\]\)\],/, '') },
   { name: 'over-privilege: ionice option values not skipped (S-B)', file: 'src/checks/over-privilege.mjs', apply: (s) => s.replace(/\['ionice', new Set\(\[[^\]]*\]\)\]/, "['ionice', new Set()]") },
   { name: 'docs: CORPUS first table back to the old 263 (S-C)', file: 'docs/CORPUS.md', apply: (s) => s.replace('| **medium+high findings** | **901** | **265** |', '| **medium+high findings** | **901** | **263** |') },
-  { name: 'docs: SECURITY.md loses the issue-based first contact (S-D)', file: 'SECURITY.md', apply: (s) => s.replace('Security: please contact me', 'Security report') },
+  { name: 'docs: SECURITY.md asks for a public issue instead of a private report (S-D)', file: 'SECURITY.md', apply: (s) => s.replace('Do not post details of a vulnerability in a public issue or pull request.', 'File a public issue with the vulnerability details.') },
   { name: 'docs: README no longer says the wrapper list is closed (S-B)', file: 'README.md', apply: (s) => s.replace('the wrapper list is closed', 'the wrapper list is long') },
   { name: 'docs: README claims long lines are never cut again (S-A)', file: 'README.md', apply: (s) => s.replace('wider than the overlap, for example', 'wider than the overlap (never cut), for example') }
 ];

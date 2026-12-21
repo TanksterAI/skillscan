@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
 const ACTOR_DIR = fileURLToPath(new URL('..', import.meta.url));
-const TESTS = ['test/archive.test.ts', 'test/github.test.ts', 'test/skills.test.ts', 'test/limiter.test.ts', 'test/untrusted.test.ts', 'test/engine.test.ts', 'test/scan.test.ts', 'test/billing.test.ts', 'test/batch.test.ts', 'test/tools.test.ts', 'test/standby.test.ts', 'test/http.test.ts', 'test/definition.test.ts', 'test/wording.test.ts', 'test/contract.test.ts', 'test/hostile.test.ts', 'test/safety.test.ts', 'test/token.test.ts', 'test/cancel.test.ts', 'test/private.test.ts', 'test/e2e.test.ts'];
+const TESTS = ['test/archive.test.ts', 'test/github.test.ts', 'test/skills.test.ts', 'test/limiter.test.ts', 'test/untrusted.test.ts', 'test/engine.test.ts', 'test/scan.test.ts', 'test/billing.test.ts', 'test/batch.test.ts', 'test/tools.test.ts', 'test/standby.test.ts', 'test/http.test.ts', 'test/definition.test.ts', 'test/wording.test.ts', 'test/contract.test.ts', 'test/hostile.test.ts', 'test/safety.test.ts', 'test/token.test.ts', 'test/cancel.test.ts', 'test/private.test.ts', 'test/watchdog.test.ts', 'test/e2e.test.ts'];
 
 interface Mutant {
   file: string;
@@ -91,7 +91,7 @@ const MUTANTS: Mutant[] = [
   { file: 'src/archive.ts', find: 'maxExpandedBytes: 32 * 1024 * 1024,', replace: 'maxExpandedBytes: 3200 * 1024 * 1024,', breaks: 'the expanded cap is 32 MiB (memory: what a scan may hold)' },
   { file: 'src/archive.ts', find: 'maxFileBytes: 16 * 1024 * 1024,', replace: 'maxFileBytes: 1600 * 1024 * 1024,', breaks: 'the file cap is 16 MiB' },
   { file: 'src/archive.ts', find: 'if (/^[A-Za-z]:/.test(parts[0]!)) throw', replace: 'if (false) throw', breaks: 'a drive-letter path is refused' },
-  { file: 'src/scan.ts', find: 'if (base !== undefined) await rm(base, { recursive: true, force: true }).catch(() => {});', replace: '', breaks: 'the temporary directory is removed' },
+  { file: 'src/scan.ts', find: 'if (base !== undefined) await (env.removeDir ?? removeDir)(base);', replace: '', breaks: 'the temporary directory is removed' },
   { file: 'src/scan.ts', find: 'const report = cleanReport({', replace: 'const report = ({', breaks: 'the report is cleaned' },
   { file: 'src/scan.ts', find: 'if (found.truncated || found.folders.length > maxFolders) return fail(', replace: 'if (false) return fail(', breaks: 'more than 10 skill folders is refused' },
   { file: 'src/scan.ts', find: 'if (found.folders.length === 0) return fail(', replace: 'if (false) return fail(', breaks: 'no skill is refused' },
@@ -119,16 +119,16 @@ const MUTANTS: Mutant[] = [
   { file: 'src/limiter.ts', find: '(hasToken ? RATE_LIMIT_WITH_TOKEN : RATE_LIMIT)', replace: '(hasToken ? RATE_LIMIT_WITH_TOKEN : RATE_LIMIT_WITH_TOKEN)', breaks: 'without a token the lower limit applies' },
   { file: 'src/limiter.ts', find: '(hasToken ? RATE_LIMIT_WITH_TOKEN : RATE_LIMIT)', replace: '(hasToken ? RATE_LIMIT : RATE_LIMIT)', breaks: 'with a token the higher limit applies' },
   { file: 'src/limiter.ts', find: '  return {\n    limit,', replace: '  return {\n    limit: RATE_LIMIT,', breaks: 'a limiter says which limit it enforces' },
-  { file: 'src/tools.ts', find: '        return toolResult(await billing.metered(SKILL_SCAN, () => scanFn(url), refusal, { signal }));', replace: '        return toolResult(await scanFn(url));', breaks: 'scan_skill is charged' },
+  { file: 'src/tools.ts', find: '        return toolResult(await billing.metered(SKILL_SCAN, () => ((started = true), scanFn(url)), refusal, { signal }));', replace: '        return toolResult(await ((started = true), scanFn(url)));', breaks: 'scan_skill is charged' },
   { file: 'src/tools.ts', find: '      if (refused) return toolResult(refusal(refused.error, refused.message));', replace: '', breaks: 'the platform gate runs before every paid scan' },
-  { file: 'src/tools.ts', find: '        slot.release();', replace: '', breaks: 'a scan gives its slot back' },
+  { file: 'src/tools.ts', find: '        if (started) slot.release();', replace: '        if (false) slot.release();', breaks: 'a scan gives its slot back' },
   { file: 'src/tools.ts', find: '  SCANNED_TEXT_NOTE;', replace: "  '';", breaks: 'the description ends with the scanned text note' },
   { file: 'src/tools.ts', find: '      outputSchema: OUTPUT_SCHEMAS.scan_skill,\n', replace: '', breaks: 'scan_skill declares its output schema' },
   { file: 'src/tools.ts', find: "new McpServer({ name: 'Skill Scan', version: SERVER_VERSION })", replace: "new McpServer({ name: 'Skill Scan', version: '0.0.1' })", breaks: 'initialize reports the server version' },
   { file: 'src/tools.ts', find: '    async () => toolResult({ isError: false, payload: listChecks(limiter.limit) }),', replace: '    async () => toolResult(await billing.metered(SKILL_SCAN, () => ({ isError: false, payload: listChecks() }), refusal)),', breaks: 'list_checks is free' },
   { file: 'src/tools.ts', find: 'readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true', replace: 'readOnlyHint: true, destructiveHint: false, idempotentHint: false, openWorldHint: true', breaks: 'scan_skill, which is charged, is not annotated read-only' },
   { file: 'src/tools.ts', find: 'if (!parseGithubUrl(url).ok) return', replace: 'if (false) return', breaks: 'an invalid URL does not take a scan slot or a place in the window' },
-  { file: 'src/tools.ts', find: '        return toolResult(await billing.metered(SKILL_SCAN, () => scanFn(url), refusal, { signal }));', replace: '        return toolResult(await billing.metered(SKILL_SCAN, () => scanFn(url), refusal));', breaks: 'a caller that dropped the connection is not charged' },
+  { file: 'src/tools.ts', find: '        return toolResult(await billing.metered(SKILL_SCAN, () => ((started = true), scanFn(url)), refusal, { signal }));', replace: '        return toolResult(await billing.metered(SKILL_SCAN, () => ((started = true), scanFn(url)), refusal));', breaks: 'a caller that dropped the connection is not charged' },
   { file: 'src/tools.ts', find: 'async () => toolResult({ isError: false, payload: listChecks(limiter.limit) }),', replace: 'async () => toolResult({ isError: false, payload: listChecks() }),', breaks: 'list_checks states the limit the server enforces' },
   { file: 'src/tools.ts', find: 'refusal(\'rate_limited\'', replace: 'refusal(\'busy\'', breaks: 'a refused call is named rate_limited' },
   { file: 'src/standby.ts', find: 'rateLimitFor(options.scanEnv.githubToken !== undefined)', replace: 'rateLimitFor(true)', breaks: 'without a token the Standby server uses the lower limit' },
@@ -174,12 +174,17 @@ const MUTANTS: Mutant[] = [
   { file: 'src/github.ts', find: "(body.visibility !== undefined && body.visibility !== 'public')", replace: 'false', breaks: 'a visibility other than public is refused' },
   { file: 'src/github.ts', find: "body.visibility !== undefined && body.visibility !== 'public'", replace: "body.visibility === 'private'", breaks: 'an internal visibility is refused too' },
   { file: 'src/limiter.ts', find: 'RATE_LIMIT_WITH_TOKEN: RateLimit = { maxConcurrent: 1, perWindow: 60,', replace: 'RATE_LIMIT_WITH_TOKEN: RateLimit = { maxConcurrent: 1, perWindow: 600,', breaks: 'one run takes only a small part of the shared token (ten busy runs fit in its hour)' },
-  { file: 'Dockerfile', find: 'RUN npm install --prefix actors/skill-scan --omit=dev --ignore-scripts', replace: 'RUN npm install --prefix actors/skill-scan --omit=dev', breaks: 'install scripts stay off in the image' },
-  { file: 'Dockerfile', find: 'RUN npm install --prefix actors/skill-scan --omit=dev --ignore-scripts', replace: 'RUN npm install --prefix actors/skill-scan --ignore-scripts', breaks: 'dev dependencies stay out of the image' },
+  { file: 'Dockerfile', find: 'RUN npm ci --prefix actors/skill-scan --omit=dev --ignore-scripts', replace: 'RUN npm ci --prefix actors/skill-scan --omit=dev', breaks: 'install scripts stay off in the image' },
+  { file: 'Dockerfile', find: 'RUN npm ci --prefix actors/skill-scan --omit=dev --ignore-scripts', replace: 'RUN npm ci --prefix actors/skill-scan --ignore-scripts', breaks: 'dev dependencies stay out of the image' },
   // A result over the size limit keeps the most findings that fit.
   { file: 'src/scan.ts', find: '    if (size(candidate) <= maxBytes) {', replace: '    if (false) {', breaks: 'a result over the size limit keeps the findings that fit' },
   { file: 'src/scan.ts', find: '  let high = most - 1;', replace: '  let high = 0;', breaks: 'the search covers every count up to the most findings a skill has' },
   { file: 'src/scan.ts', find: '      low = mid + 1;', replace: '      low = high + 1;', breaks: 'a count that fits is not the answer until a larger one has been tried' },
+  // The outer watchdog, and the window place of a call billing refused.
+  { file: 'src/scan.ts', find: 'const answer = await Promise.race([scanOnce(rawUrl, env, running), watchdog]);', replace: 'const answer = await scanOnce(rawUrl, env, running);', breaks: 'a scan that never answers is answered for' },
+  { file: 'src/scan.ts', find: 'return stop.signal.aborted ? await watchdog : answer;', replace: 'return answer;', breaks: 'nothing finished after the watchdog fired is charged' },
+  { file: 'src/archive.ts', find: '  stop?.throwIfAborted();', replace: '', breaks: 'a stopped scan writes nothing' },
+  { file: 'src/tools.ts', find: '        else slot.cancel();', replace: '        else slot.release();', breaks: 'a call billing refused gives its place in the window back' },
 ];
 
 /** The Actor to mutate: this one, or a copy (test/mutation-runner.test.ts). */
