@@ -18,6 +18,12 @@ import { DISCLAIMER } from '../../../src/report.mjs';
 
 /** The whole scan, from the first request to the answer. */
 export const SCAN_DEADLINE_MS = 90_000;
+/**
+ * How long after the deadline the outer watchdog answers for a scan that has not. The deadline is
+ * checked by each step (requests, the scanner); this covers a step that ignores it. It cannot
+ * interrupt synchronous work (the extraction), which the archive limits bound instead.
+ */
+export const WATCHDOG_GRACE_MS = 5_000;
 /** The most the scanner itself may take. */
 export const ENGINE_TIMEOUT_MS = 40_000;
 /** The most a result may be, as JSON. */
@@ -28,6 +34,7 @@ export interface ScanEnv {
   fetch?: typeof fetch;
   now?: () => number;
   deadlineMs?: number;
+  watchdogGraceMs?: number;
   engine?: EngineRunner;
   /** A directory the scan may create its temporary directory in. */
   tmpRoot: string;
@@ -114,13 +121,43 @@ const sumCounts = (reports: Obj[]): Counts => {
   return counts;
 };
 
-/** Scans one public GitHub repository or folder. Never throws. */
+/** What the watchdog needs of a scan in progress: how to stop it, and what it has put on disk. */
+interface Running {
+  signal: AbortSignal;
+  base?: string | undefined;
+}
+
+/** `send`, with each request also aborted when the watchdog stops the scan. */
+const stoppable = (send: typeof fetch, stop: AbortSignal): typeof fetch => (input, init) => send(input, { ...init, signal: init?.signal ? AbortSignal.any([init.signal, stop]) : stop });
+
+const removeDir = (dir: string) => rm(dir, { recursive: true, force: true }).catch(() => {});
+
+/** Scans one public GitHub repository or folder. Never throws, and always answers: see WATCHDOG_GRACE_MS. */
 export async function skillScan(rawUrl: unknown, env: ScanEnv): Promise<ToolAnswer> {
+  const stop = new AbortController();
+  const running: Running = { signal: stop.signal };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const watchdog = new Promise<ToolAnswer>((resolve) => {
+    timer = setTimeout(() => {
+      stop.abort();
+      const answer = fail(rawUrl, 'time_limit', 'The scan reached its time limit and was stopped, so nothing was charged.');
+      if (running.base === undefined) resolve(answer);
+      else void removeDir(running.base).then(() => resolve(answer));
+    }, (env.deadlineMs ?? SCAN_DEADLINE_MS) + (env.watchdogGraceMs ?? WATCHDOG_GRACE_MS));
+  });
+  try {
+    return await Promise.race([scanOnce(rawUrl, env, running), watchdog]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function scanOnce(rawUrl: unknown, env: ScanEnv, running: Running): Promise<ToolAnswer> {
   const parsed = parseGithubUrl(rawUrl);
   if (!parsed.ok) return fail(rawUrl, parsed.error, parsed.message);
 
   const now = env.now ?? Date.now;
-  const client: GithubClient = { endpoints: env.endpoints ?? PRODUCTION, fetch: env.fetch ?? fetch, deadline: now() + (env.deadlineMs ?? SCAN_DEADLINE_MS), now, token: env.githubToken };
+  const client: GithubClient = { endpoints: env.endpoints ?? PRODUCTION, fetch: stoppable(env.fetch ?? fetch, running.signal), deadline: now() + (env.deadlineMs ?? SCAN_DEADLINE_MS), now, token: env.githubToken };
   const limits = env.limits ?? ARCHIVE_LIMITS;
   const maxFolders = env.maxSkillFolders ?? MAX_SKILL_FOLDERS;
   const engine: EngineRunner = env.engine ?? ((dirs, options, timeoutMs) => runEngine(dirs, options, timeoutMs));
@@ -144,7 +181,10 @@ export async function skillScan(rawUrl: unknown, env: ScanEnv): Promise<ToolAnsw
     if (firstCommit === undefined) unavailable.push('firstCommit');
     const ownerType = meta.ownerType !== 'unknown' ? meta.ownerType : ownerResult.status === 'fulfilled' && ownerResult.value.type ? ownerResult.value.type : 'unknown';
 
+    // A scan the watchdog has answered for writes nothing more.
+    if (running.signal.aborted) return fail(rawUrl, 'time_limit', 'The scan reached its time limit and was stopped, so nothing was charged.');
     base = await mkdtemp(join(env.tmpRoot, 'skill-scan-'));
+    running.base = base;
     const extracted = await extractTarball(tarball, join(base, 'repo'), limits);
     const root = resolveFolder(join(base, 'repo'), parsed.path);
     if (root === undefined) return fail(rawUrl, 'path_not_found', 'The folder in the URL is not in the repository at that ref, or it is a file. If the branch name has a slash in it, use a tag or a commit in the URL instead, because the first segment after /tree/ is read as the ref. Nothing was charged.');
@@ -187,6 +227,6 @@ export async function skillScan(rawUrl: unknown, env: ScanEnv): Promise<ToolAnsw
     if (error instanceof GithubError || error instanceof ArchiveError) return fail(rawUrl, error.code, error.message);
     return fail(rawUrl, 'github_error', 'The scan could not be completed, so nothing was charged.');
   } finally {
-    if (base !== undefined) await rm(base, { recursive: true, force: true }).catch(() => {});
+    if (base !== undefined) await removeDir(base);
   }
 }

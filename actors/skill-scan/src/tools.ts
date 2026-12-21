@@ -75,7 +75,7 @@ const CHECKS_OUTPUT = z.looseObject({
 
 export const OUTPUT_SCHEMAS = { scan_skill: SCAN_OUTPUT, list_checks: CHECKS_OUTPUT } as const;
 
-const noLimiter: Limiter = { limit: RATE_LIMIT, tryAcquire: () => ({ ok: true, release: () => {} }), active: () => 0 };
+const noLimiter: Limiter = { limit: RATE_LIMIT, tryAcquire: () => ({ ok: true, release: () => {}, cancel: () => {} }), active: () => 0 };
 
 /** A fresh MCP server (one per HTTP request). `gate` is the platform's fail-closed check for this request. */
 export function createActorServer(billing: Billing, scanFn: ScanFn, gate: () => GateRefusal | undefined = () => undefined, limiter: Limiter = noLimiter): McpServer {
@@ -113,10 +113,14 @@ export function createActorServer(billing: Billing, scanFn: ScanFn, gate: () => 
         const why = slot.reason === 'concurrency' ? `This server is already running ${limit.maxConcurrent === 1 ? 'a scan' : `${limit.maxConcurrent} scans`}.` : `This server has started ${limit.perWindow} scans in the last ${windowText(limit.windowMs)}.`;
         return toolResult({ isError: true, payload: { ...refusal('rate_limited', `${why} Try again in ${slot.retryAfterSeconds} seconds. Nothing was charged.`).payload, retryAfterSeconds: slot.retryAfterSeconds } });
       }
+      // Whether the scan itself started: billing can refuse first (a spent limit, billing unavailable),
+      // and such a call has used nothing of GitHub's allowance, so its place in the window goes back.
+      let started = false;
       try {
-        return toolResult(await billing.metered(SKILL_SCAN, () => scanFn(url), refusal, { signal }));
+        return toolResult(await billing.metered(SKILL_SCAN, () => ((started = true), scanFn(url)), refusal, { signal }));
       } finally {
-        slot.release();
+        if (started) slot.release();
+        else slot.cancel();
       }
     },
   );
