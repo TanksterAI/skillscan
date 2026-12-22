@@ -73,6 +73,21 @@ test('a release counts once, however many times it is called', () => {
   assert.equal(limiter.active(), 0);
 });
 
+test('a cancel after a release, or a second cancel, takes no other start out of the window', () => {
+  const limiter = createLimiter({ ...options, perWindow: 2 }, () => 0);
+  const a = limiter.tryAcquire() as { ok: true; release(): void; cancel(): void };
+  a.release();
+  a.cancel();
+  assert.equal(limiter.active(), 0);
+  const b = limiter.tryAcquire() as { ok: true; cancel(): void };
+  b.cancel();
+  const c = limiter.tryAcquire() as { ok: true; release(): void };
+  b.cancel();
+  assert.equal(limiter.active(), 1);
+  c.release();
+  assert.equal(limiter.tryAcquire().ok, false, 'a and c still count');
+});
+
 test('only perWindow scans may start in a window, and the refusal says when to retry', () => {
   let now = 0;
   const limiter = createLimiter({ maxConcurrent: 10, perWindow: 3, windowMs: 1000 }, () => now);

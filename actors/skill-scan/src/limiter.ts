@@ -4,7 +4,8 @@
 // faster than GitHub's API allows (60 requests an hour per address without a token, 5,000 an hour with
 // one) or this container can serve them. The limit is on starts, so a refused attempt costs nothing
 // and uses up nothing: at most `maxConcurrent` scans at once, and at most `perWindow` starts in any
-// `windowMs`. A refusal is free and says when to retry.
+// `windowMs`. A refusal is free and says when to retry, and a call billing refuses before any work
+// gives its start back.
 //
 // A publisher's GitHub token is shared by every customer's run, and no run can see another's use of
 // it. So the with-token figure is sized for many runs at once, not for one: each run may use about a
@@ -37,7 +38,13 @@ export const RATE_LIMIT_WITH_TOKEN: RateLimit = { maxConcurrent: 1, perWindow: 6
 /** The limit that fits the GitHub access the run has. */
 export const rateLimitFor = (hasToken: boolean): RateLimit => (hasToken ? RATE_LIMIT_WITH_TOKEN : RATE_LIMIT);
 
-export type Acquired = { ok: true; release: () => void } | { ok: false; reason: 'concurrency' | 'rate'; retryAfterSeconds: number };
+export type Acquired = {
+  ok: true;
+  /** Frees the slot; the start still counts in the window. */
+  release: () => void;
+  /** Frees the slot and takes the start out of the window: for a call refused before any work. */
+  cancel: () => void;
+} | { ok: false; reason: 'concurrency' | 'rate'; retryAfterSeconds: number };
 
 export interface Limiter {
   /** The limit it enforces, so a refusal and list_checks can say what it is. */
@@ -62,10 +69,18 @@ export function createLimiter(limit: RateLimit = RATE_LIMIT, now: () => number =
       let released = false;
       return {
         ok: true,
-        release: () => {
+        release() {
           if (released) return;
           released = true;
           active--;
+        },
+        cancel() {
+          if (!released) {
+            released = true;
+            active--;
+            const i = starts.lastIndexOf(t);
+            if (i !== -1) starts.splice(i, 1);
+          }
         },
       };
     },

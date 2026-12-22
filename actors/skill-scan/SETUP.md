@@ -1,7 +1,9 @@
 # Publishing Skill Scan on Apify: the publisher's steps
 
-Nothing here has been done. The Actor has not been created, priced or published on Apify. These are
-the steps, in order, for the person who publishes it. The Store page is `.actor/README.md`; this
+As of 21 December 2026 the Actor exists on Apify as `tankster_ai/skill-scan`: private, built from
+this repository's `main` on each push, pay per event set up (`skill-scan` at $0.03 and Apify's Actor
+Start event), single-tenant Standby on. It is not published. These are the steps, in order, for the
+person who publishes it; check the finished ones rather than repeating them. The Store page is `.actor/README.md`; this
 file is not part of the image and is not shown to users.
 
 ## 1. Create the Actor
@@ -72,19 +74,9 @@ been tested only against a stand-in.
 
 ## 6. Updating the dependencies or the base image
 
-- **Known gap: no `package-lock.json` is committed yet.** The image runs `npm install --omit=dev
-  --ignore-scripts`. The four direct dependencies are pinned to exact versions in `package.json`, but
-  their transitive dependencies (about 190 packages, almost all from `apify`) are resolved when the
-  image is built, so a rebuild can pick up newer ones. The container carries the caller's Apify token,
-  so this is a real exposure and the next thing to close. The lockfile was generated and checked in the
-  build sandbox (`npm install --package-lock-only --ignore-scripts`, from a `package.json` that listed only the
-  four runtime dependencies), and `npm ci --omit=dev` installed from it, but at about 85 KB it could not be
-  pushed through the connector used for this branch, so it is left as a follow-up for a checkout
-  with git access: generate it, commit it, change the Dockerfile to `npm ci --prefix actors/skill-scan
-  --omit=dev --ignore-scripts`, copy `actors/skill-scan/package-lock.json` before that line, and
-  move the dev tooling out of `package.json` (`npm ci` refuses a lockfile that lacks the
-  `devDependencies` listed in `package.json`). `test/definition.test.ts` follows whichever state the
-  folder is in: with a lockfile it requires `npm ci` and the copy, without one it requires exact
-  pins and this note.
+- `package-lock.json` is committed and the image installs from it (`npm ci --omit=dev
+  --ignore-scripts`), so a rebuild gets the same packages. To change a dependency, edit
+  `package.json`, run `npm install --ignore-scripts` in this folder, commit both files and run the
+  tests. The lockfile holds one package per line, without the licence, funding and engine fields.
 - The base image is pinned by tag and digest in the Dockerfile. To move it, look up the new tag's
   digest (Docker Hub, or `mirror.gcr.io`), change both, and run the tests.
