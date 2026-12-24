@@ -3,15 +3,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, writeFileSync, mkdtempSync, symlinkSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { fileURLToPath } from 'node:url';
 import { scan } from '../src/index.mjs';
 import { collect } from '../src/walk.mjs';
 import { parseFrontmatter } from '../src/frontmatter.mjs';
 import { runCheck, find, ids, scanTree, tree, SKILL, cp, HIDDEN_RE } from './helpers.mjs';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const root = join(import.meta.dirname, '..');
 const CLI = join(root, 'bin', 'skillscan.mjs');
 const md = (body) => ({ 'SKILL.md': SKILL('name: demo\ndescription: demo skill', body) });
 const GOOD_SKILL = SKILL('name: demo\ndescription: demo skill', '# x\n');

@@ -2,7 +2,6 @@
 // from numeric code points so no invisible character ever appears in this source file.
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 const cp = (...n) => String.fromCodePoint(...n);
 const tag = (s) => [...s].map((c) => cp(0xe0000 + c.charCodeAt(0))).join('');
@@ -62,8 +61,8 @@ export function buildMalicious(dir) {
   return dir;
 }
 
-if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const out = join(dirname(fileURLToPath(import.meta.url)), 'malicious-skill');
+if (process.argv[1] === import.meta.filename) {
+  const out = join(import.meta.dirname, 'malicious-skill');
   rmSync(out, { recursive: true, force: true });
   buildMalicious(out);
   console.log('wrote', out);

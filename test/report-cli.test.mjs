@@ -2,15 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync, mkdtempSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { scan } from '../src/index.mjs';
 import { renderHuman } from '../src/report.mjs';
 import { buildMalicious } from './fixtures/build-malicious.mjs';
 import { tree, scanTree, HIDDEN_RE, ids, cp } from './helpers.mjs';
 
-const here = dirname(fileURLToPath(import.meta.url));
+const here = import.meta.dirname;
 const root = join(here, '..');
 const BENIGN = join(here, 'fixtures', 'benign-skill');
 const CLI = join(root, 'bin', 'skillscan.mjs');
