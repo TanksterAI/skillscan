@@ -2,11 +2,10 @@
 // Usage: node scripts/mutation-check.mjs   (exit 1 if any mutant survives)
 import { cpSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const root = join(import.meta.dirname, '..');
 const NOOP = (src) => src.replace('export function run(ctx) {', 'export function run(ctx) { return []; }\nfunction __disabled(ctx) {').replace('export async function run(ctx) {', 'export function run(ctx) { return []; }\nfunction __disabled(ctx) {');
 
 /** @type {Array<{name:string, file:string, apply:(s:string)=>string}>} */

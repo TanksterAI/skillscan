@@ -187,11 +187,10 @@ test('twin: one-edit distance from a popular name is still a typosquat', () => {
 
 // ---- committed example reports ----------------------------------------------------------------------------------
 import { readFileSync, existsSync } from 'node:fs';
-import { dirname, join, relative } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join, relative } from 'node:path';
 import { homedir } from 'node:os';
 import { scan } from '../src/index.mjs';
-const repo = join(dirname(fileURLToPath(import.meta.url)), '..');
+const repo = join(import.meta.dirname, '..');
 for (const f of ['docs/example-report-malicious.json', 'docs/example-report-malicious.txt']) {
   test(`${f} does not contain this machine's repo or home path`, { skip: !existsSync(join(repo, f)) }, () => {
     const body = readFileSync(join(repo, f), 'utf8');

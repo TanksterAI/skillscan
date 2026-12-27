@@ -3,10 +3,9 @@
 // Usage: npm run fixtures && npm run example-report
 import { spawnSync } from 'node:child_process';
 import { writeFileSync, existsSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const root = join(import.meta.dirname, '..');
 const target = 'test/fixtures/malicious-skill';
 if (!existsSync(join(root, target))) { process.stderr.write('fixture missing: run `npm run fixtures` first\n'); process.exit(2); }
 const run = (extra) => spawnSync(process.execPath, ['bin/skillscan.mjs', target, ...extra], { cwd: root, encoding: 'utf8' });
