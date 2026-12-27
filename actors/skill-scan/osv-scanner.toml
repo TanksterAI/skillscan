@@ -1,0 +1,44 @@
+# Advisories accepted for this Actor. Every entry here is domutils 3.2.2, which cheerio pulls in
+# through apify -> @crawlee/core -> @crawlee/utils.
+#
+# Why they are not fixed: domutils has no patched 3.x; the fix is 4.1.0, which no longer exports
+# isTag. css-select 5 (under cheerio) calls it, so forcing 4.1.0 makes every cheerio selector throw.
+# apify 4.0.0 and @crawlee/utils 4.0.2 (checked 27 December 2026) use cheerio 1.2.0, which still
+# requires domutils 3.
+#
+# Why that is acceptable: all six need an HTML or XML document to be parsed and walked. The Actor
+# never does that. From `apify` its source uses only `Actor` and `log` and calls none of crawlee's
+# HTML helpers, and none of its other imports (the MCP server packages, `zod`, the engine under
+# ../../src) parses HTML or XML. test/dependencies.test.ts fails if the Actor's source starts to
+# import a parser, or one of those helpers' packages. The entries expire, so this is looked at
+# again: remove them once cheerio moves to domutils 4.
+
+[[IgnoredVulns]]
+id = "GHSA-42h4-gpjh-8xhf"
+ignoreUntil = 2027-03-31
+reason = "domutils removeSubsets() CPU use: the Actor parses no HTML or XML. See the note above."
+
+[[IgnoredVulns]]
+id = "GHSA-5pwf-qwq7-cwxj"
+ignoreUntil = 2027-03-31
+reason = "domutils findOne()/existsOne()/getElementById() stack overflow: the Actor parses no HTML or XML. See the note above."
+
+[[IgnoredVulns]]
+id = "GHSA-67qx-9g9r-35qr"
+ignoreUntil = 2027-03-31
+reason = "domutils getFeed() media multiplication: the Actor parses no HTML or XML. See the note above."
+
+[[IgnoredVulns]]
+id = "GHSA-f3vc-4w2g-4762"
+ignoreUntil = 2027-03-31
+reason = "domutils text extraction stack overflow: the Actor parses no HTML or XML. See the note above."
+
+[[IgnoredVulns]]
+id = "GHSA-pvqx-4ghw-x6gp"
+ignoreUntil = 2027-03-31
+reason = "domutils node position comparison CPU use: the Actor parses no HTML or XML. See the note above."
+
+[[IgnoredVulns]]
+id = "GHSA-qx47-vpjg-465w"
+ignoreUntil = 2027-03-31
+reason = "domutils find()/findAll() CPU use: the Actor parses no HTML or XML. See the note above."
