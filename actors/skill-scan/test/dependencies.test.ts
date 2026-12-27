@@ -1,6 +1,7 @@
 // The Actor's dependency tree carries overrides (package.json) and accepted advisories
-// (osv-scanner.toml). Nothing else here runs cheerio, so an override that breaks it under apify
-// would pass every other test: these run it, through the same resolution @crawlee/utils uses.
+// (osv-scanner.toml). Nothing else here runs cheerio, so a domutils, css-what or parse5 override
+// that breaks it under apify would pass every other test: these run it, through the same resolution
+// @crawlee/utils uses. They do not exercise the minimatch or basic-ftp overrides.
 // The last test holds the reason the domutils advisories are accepted: the Actor parses no HTML.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -58,6 +59,6 @@ test("the Actor's source imports no HTML parser and none of crawlee's HTML helpe
   assert.ok(files.length > 0);
   for (const file of files) {
     const code = readFileSync(join(src, file), 'utf8');
-    assert.doesNotMatch(code, /['"](?:@crawlee\/|crawlee|cheerio|htmlparser2|domutils|css-select|parse5)/, file);
+    assert.doesNotMatch(code, /['"`](?:@crawlee\/|crawlee|cheerio|htmlparser2|domutils|css-select|parse5)/, file);
   }
 });
