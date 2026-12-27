@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 
 const ACTOR_DIR = fileURLToPath(new URL('..', import.meta.url));
-const TESTS = ['test/archive.test.ts', 'test/github.test.ts', 'test/skills.test.ts', 'test/limiter.test.ts', 'test/untrusted.test.ts', 'test/engine.test.ts', 'test/scan.test.ts', 'test/billing.test.ts', 'test/batch.test.ts', 'test/tools.test.ts', 'test/standby.test.ts', 'test/http.test.ts', 'test/definition.test.ts', 'test/wording.test.ts', 'test/contract.test.ts', 'test/hostile.test.ts', 'test/safety.test.ts', 'test/token.test.ts', 'test/cancel.test.ts', 'test/private.test.ts', 'test/watchdog.test.ts', 'test/e2e.test.ts'];
+const TESTS = ['test/archive.test.ts', 'test/github.test.ts', 'test/skills.test.ts', 'test/limiter.test.ts', 'test/untrusted.test.ts', 'test/engine.test.ts', 'test/scan.test.ts', 'test/billing.test.ts', 'test/batch.test.ts', 'test/tools.test.ts', 'test/standby.test.ts', 'test/http.test.ts', 'test/definition.test.ts', 'test/wording.test.ts', 'test/contract.test.ts', 'test/hostile.test.ts', 'test/safety.test.ts', 'test/token.test.ts', 'test/cancel.test.ts', 'test/private.test.ts', 'test/watchdog.test.ts', 'test/dependencies.test.ts', 'test/e2e.test.ts'];
 
 interface Mutant {
   file: string;
